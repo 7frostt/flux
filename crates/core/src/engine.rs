@@ -931,19 +931,25 @@ impl Engine {
     async fn play_from(&self, index: usize, start: Option<f64>) -> Result<()> {
         let requested = Instant::now();
         self.finish_play();
-        let (track, seq) = {
+        let (track, seq, superseded) = {
             let mut st = self.0.state.lock().unwrap();
             let Some(track) = st.queue.get(index).cloned() else {
                 return Ok(());
             };
+            // The last pick hasn't started yet: skipping fast. The song from before the skips
+            // is still playing, and would play on under each new title until the skips stop.
+            let superseded = st.requested_at.is_some();
             st.index = index;
             st.next_loaded = None;
             st.position = start.unwrap_or(0.0);
             st.resume_at = None;
             st.play_seq += 1;
             st.requested_at = Some((track.id.clone(), requested, false));
-            (track, st.play_seq)
+            (track, st.play_seq, superseded)
         };
+        if superseded {
+            self.0.player.send(Command::SetPaused(true));
+        }
         self.emit(Update::NowPlaying { track: track.clone(), index, position: start.unwrap_or(0.0) });
         let resolving = Instant::now();
         let res = self.stream(&track.id).await;
