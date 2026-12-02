@@ -98,9 +98,17 @@ jobs:
         run: |
           Copy-Item mpv/libmpv-2.dll target/release/
           $p = Start-Process target/release/hum.exe -PassThru
-          Start-Sleep 25
-          $alive = -not $p.HasExited
           $log = "$env:LOCALAPPDATA/com.melihgurlek.hum/logs/hum.log"
+          # Wait for the engine's 'source warm' line, up to 90 s: a fixed 25 s wait failed twice
+          # with hum up and no log yet (slow runner start). Then 5 s more for any late errors.
+          $text = ''
+          for ($i = 0; $i -lt 90 -and -not $p.HasExited; $i++) {
+            Start-Sleep 1
+            $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+            if ($text -match 'source warm') { Start-Sleep 5; break }
+          }
+          "waited $i s"
+          $alive = -not $p.HasExited
           $text = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
           if ($alive) { Stop-Process $p -Force }
           "--- hum.log ---"; $text
