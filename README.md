@@ -15,10 +15,10 @@
 
 ## Why hum
 
-- **It starts playing when you tap.** About half a second from tap to sound on a phone, where
-  other open-source YouTube Music apps take over two.
-- **It stays out of your battery's way.** With the screen off, hum and the system's audio use
-  under 3 % of one CPU core; the busiest app we measured used 71 %.
+- **It starts playing when you tap.** Under a second from tap to sound on a phone, where
+  other open-source YouTube Music apps took about four.
+- **It's light where it runs all day.** On a laptop hum idles at 0.2 % of one CPU core and
+  plays at 3 %; the others we measured used 7–27 % while playing.
 - **Radio that stays on theme.** Every song keeps going with YouTube Music's radio for it, in
   YouTube's order, minus songs you skipped lately or just heard and artists you've blocked.
   Quick picks on Home come from what you play most, worked out on your device.
@@ -65,34 +65,43 @@ sideways so the next section is always in reach.
 
 ## How light it is
 
-Measured on a Galaxy S23 FE against two popular open-source YouTube Music apps, on the same
-Wi-Fi, switching between apps in one session. The method and the raw numbers are in
-[docs/MOBILE.md](docs/MOBILE.md).
+Measured against two popular open-source YouTube Music apps, current versions, the same song
+on the same Wi-Fi (November 2026, one run each).
 
-| | hum | SimpMusic 2.5.0 | Metrolist 13.7.0 |
+**Phone** (Galaxy S23 FE, Android 16)
+
+| | hum | Other app A | Other app B |
 |:--|--:|--:|--:|
-| App size | **16 MB** | 27 MB | 26 MB |
-| Tap to sound | **0.4–0.7 s** | 2.4 s | 2.1 s |
-| CPU while playing, screen off | **55 %** | 71 % | – |
-| Memory while playing, screen off | 161 MB | 158 MB | – |
-| Memory with the app open | 208 MB | ~150 MB | – |
+| Tap to sound | **0.4–0.7 s** | 4.0 s | 3.8 s |
+| Memory with the app open | **165 MB** | 246 MB | 219 MB |
+| Memory while playing, screen off | 213 MB | 357 MB | **212 MB** |
+| CPU while playing, screen off | 46 % | **41 %** | 67 % |
+| App size | 16.6 MB | **14.5 MB** | 30.5 MB |
 
-<sub>CPU is the share of one core, counting the system's audio services. Dashes weren't
-measured the same way and are left out.</sub>
+**Laptop** (Fedora, KDE)
 
-Where hum loses: its interface is a web page, and with the app open the phone's WebView costs
-about 50 MB more than a native interface. Playback itself is native, ExoPlayer on Android and
-libmpv on desktop, so once the screen is off hum is level on memory and ahead on CPU, which is
-what drains the battery. Desktop numbers are in
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+| | hum | Other app A | Other app B |
+|:--|--:|--:|--:|
+| Memory idle / playing | 372 / **408 MB** | **261** / 585 MB | 441 / 517 MB |
+| CPU idle / playing | **0.2 / 3.0 %** | 0.5 / 6.9 % | 14.2 / 27.1 % |
+
+<sub>CPU is the share of one core; on the phone it counts the system's audio services too.
+The other apps' tap times were their first song after launch and may include warm-up.</sub>
+
+Where hum loses: its interface is a web page, which costs memory on the laptop, where about
+three quarters of hum's 335 MB idle is the WebView. Playback itself is native, ExoPlayer on
+Android and libmpv on desktop. Method and raw numbers are in [docs/MOBILE.md](docs/MOBILE.md)
+and [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 ## Getting hum
 
-There are no published releases yet.
+Download from the [latest release](../../releases/latest):
 
-- **Windows:** each push to `main` builds an installer. Download `hum-windows-x64` from the
-  latest [Windows build](../../actions/workflows/windows.yml) run.
-- **Linux and Android:** build from source, below.
+- **Android:** `hum-*-android.apk`. Allow installs from your browser when Android asks.
+- **Windows:** `hum_*_x64-setup.exe`. The installer isn't code-signed yet, so SmartScreen
+  warns: choose *More info*, then *Run anyway*.
+- **Fedora:** `hum-*.x86_64.rpm`, then `sudo dnf install ./hum-*.x86_64.rpm`.
+- **Other Linux distributions:** build from source, below.
 
 <details>
 <summary><b>Build on Linux (Fedora)</b></summary>
@@ -145,8 +154,8 @@ ui            Svelte interface, desktop and phone layouts
 docs          design spec, roadmap, measurements
 ```
 
-More in [DESIGN.md](docs/DESIGN.md) (the design), [ROADMAP.md](docs/ROADMAP.md) (done and
-next) and [COMPETITORS.md](docs/COMPETITORS.md) (what other clients get wrong).
+More in [DESIGN.md](docs/DESIGN.md) (the design) and [ROADMAP.md](docs/ROADMAP.md) (done and
+next).
 
 ## License
 
