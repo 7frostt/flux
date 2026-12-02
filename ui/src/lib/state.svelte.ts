@@ -152,6 +152,12 @@ export function markBackStep() {
 // the gesture doesn't later spend a back on a step that's already closed.
 let skipPops = 0
 if (android) {
+  // hum reopens on the tab it was left on, with no history: Back from there goes Home first,
+  // and only Back on Home leaves (Android then keeps hum in the background, still playing).
+  if (ui.view !== 'home') {
+    ui.history = [{ view: 'home', playlistId: null, artistId: null, albumId: null, libraryTab: 'playlists' }]
+    markBackStep()
+  }
   addEventListener('popstate', () => {
     if (skipPops > 0) skipPops--
     else if (ui.npSheet) ui.npSheet = false
