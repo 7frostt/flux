@@ -2,7 +2,23 @@
   import { api, artistLine, artistLinks, img, type Track } from '../api'
   import { fade, fly } from 'svelte/transition'
   import { cubicOut } from 'svelte/easing'
-  import { addToNewPlaylist, addToPlaylist, blockArtist, layout, openAlbum, openArtist, openArtistNamed, playRadio, refreshPlaylists, showToast, ui } from '../state.svelte'
+  import {
+    addToNewPlaylist,
+    addToPlaylist,
+    addToQueueTrack,
+    blockArtist,
+    copyTrackInfo,
+    layout,
+    openAlbum,
+    openArtist,
+    openArtistNamed,
+    playList,
+    playNextTrack,
+    playRadio,
+    refreshPlaylists,
+    showToast,
+    ui,
+  } from '../state.svelte'
   import Icon from './Icon.svelte'
   import Mosaic from './Mosaic.svelte'
 
@@ -89,12 +105,16 @@
         <span class="text"><span class="ellipsis">{single.title}</span><span class="muted n ellipsis">{artistLine(single)}</span></span>
       </div>
       <div class="acts">
-        <button class="item act" onclick={() => act((t) => playRadio(t))}><Icon name="radio" size={20} /><span>Start radio</span></button>
+        <button class="item act" onclick={() => act((t) => playList([t], 0))}><Icon name="play" size={18} /><span>Play Now</span></button>
+        <button class="item act" onclick={() => act((t) => playNextTrack(t))}><Icon name="playNext" size={18} /><span>Play Next</span></button>
+        <button class="item act" onclick={() => act((t) => addToQueueTrack(t))}><Icon name="queue" size={18} /><span>Add to Queue</span></button>
+        <button class="item act" onclick={() => act((t) => copyTrackInfo(t))}><Icon name="copy" size={17} /><span>Copy Track Info</span></button>
+        <button class="item act" onclick={() => act((t) => playRadio(t))}><Icon name="radio" size={18} /><span>Start Radio</span></button>
         {#each artistLinks(single) as a}
-          <button class="item act" onclick={() => act(() => (a.id ? openArtist(a.id) : openArtistNamed(a.name)))}><Icon name="person" size={20} /><span class="ellipsis">Go to {a.name}</span></button>
+          <button class="item act" onclick={() => act(() => (a.id ? openArtist(a.id) : openArtistNamed(a.name)))}><Icon name="person" size={18} /><span class="ellipsis">Go to {a.name}</span></button>
         {/each}
         {#if single.album_id}
-          <button class="item act" onclick={() => act((t) => openAlbum(t.album_id))}><Icon name="disc" size={20} /><span class="ellipsis">Go to {single.album ?? 'album'}</span></button>
+          <button class="item act" onclick={() => act((t) => openAlbum(t.album_id))}><Icon name="disc" size={18} /><span class="ellipsis">Go to {single.album ?? 'album'}</span></button>
         {/if}
       </div>
     {/if}
@@ -134,16 +154,16 @@
   .menu {
     position: fixed;
     z-index: 51;
-    width: 280px;
+    width: 284px;
     max-height: min(600px, calc(100vh - 16px));
     display: flex;
     flex-direction: column;
     gap: 8px;
     padding: 12px;
-    border-radius: var(--r-lg);
-    background: var(--surface);
-    border: 1px solid var(--line);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+    border-radius: 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
   }
   @media (max-width: 640px) {
     .backdrop {
@@ -183,9 +203,10 @@
     border-bottom: 1px solid var(--line);
   }
   .act {
-    gap: 14px;
+    gap: 12px;
     padding: 0 8px;
-    min-height: 44px;
+    min-height: 36px;
+    font-size: 13px;
     color: var(--text);
   }
   .act :global(svg) {
@@ -218,15 +239,15 @@
     user-select: text;
   }
   .new input:focus {
-    border-color: var(--accent, var(--accent-default));
+    border-color: var(--accent);
   }
   .create {
-    height: 40px;
+    height: 38px;
     padding: 0 14px;
-    border-radius: var(--r-md);
-    background: var(--accent, var(--accent-default));
+    border-radius: 8px;
+    background: var(--accent);
     color: var(--on-accent);
-    font-weight: 700;
+    font-weight: 600;
   }
   .list {
     display: flex;
@@ -247,14 +268,14 @@
   }
   .check {
     margin-left: auto;
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     flex: none;
     border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--accent, var(--accent-default));
+    background: var(--accent);
     color: var(--on-accent);
   }
   .text {

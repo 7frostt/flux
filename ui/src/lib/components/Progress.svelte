@@ -1,13 +1,10 @@
 <script lang="ts">
-  // The fill moves once a second, on the engine's position reports. No CSS transition: a
-  // transition restarted every second keeps the webview drawing 60 frames a second for the
-  // whole song (~19 % of a core on Linux, ~28 % on Windows, vs ~2 % stepping).
-  import { api } from '../api'
-  import { player } from '../state.svelte'
+  // The fill moves once a second, on the engine's position reports. No CSS transition on transform:
+  // a transition restarted every second keeps the webview drawing 60fps for the whole song.
+  import { player, seekPlayback } from '../state.svelte'
 
   let { tone = 'bar' }: { tone?: 'bar' | 'np' } = $props()
 
-  // While a finger drags along the bar, the fill follows it and the seek happens on release.
   let scrub = $state<number | null>(null)
   const fraction = $derived(
     scrub ?? (player.duration ? Math.min(1, Math.max(0, player.position / player.duration)) : 0),
@@ -18,11 +15,8 @@
     const r = el.getBoundingClientRect()
     return Math.min(1, Math.max(0, (x - r.left) / r.width))
   }
-  // Show the new spot at once: while paused no position report comes until playback resumes.
   function seekTo(secs: number) {
-    player.position = secs
-    player.positionAt = performance.now()
-    api.seek(secs)
+    seekPlayback(secs)
   }
   function down(e: PointerEvent) {
     if (!player.duration) return
@@ -47,6 +41,7 @@
 
 <div
   class="track {tone}"
+  class:scrubbing={scrub !== null}
   bind:this={el}
   onpointerdown={down}
   onpointermove={move}
@@ -61,7 +56,7 @@
   aria-valuenow={Math.round(player.position)}
 >
   <div class="fill" style="transform: scaleX({fraction})"></div>
-  {#if tone === 'np'}<div class="knob" class:held={scrub !== null} style:left={`${fraction * 100}%`}></div>{/if}
+  <div class="knob" class:held={scrub !== null} style:left={`${fraction * 100}%`}></div>
 </div>
 
 <style>
@@ -73,48 +68,74 @@
     cursor: pointer;
     position: relative;
   }
+
   .track::before {
     content: '';
     position: absolute;
     left: 0;
     right: 0;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--line);
+    height: 3px;
+    border-radius: 999px;
+    background: var(--border-strong);
+    transition: height 0.14s var(--ease-out);
   }
+
   .np {
-    height: 24px;
+    height: 22px;
     touch-action: none;
   }
+
   .np::before {
-    background: color-mix(in srgb, var(--np-text) 22%, transparent);
+    background: color-mix(in srgb, var(--np-text) 20%, transparent);
   }
+
   .fill {
     position: absolute;
     left: 0;
     right: 0;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--text);
+    height: 3px;
+    border-radius: 999px;
+    background: var(--accent);
     transform-origin: left center;
+    transition: height 0.14s var(--ease-out);
   }
-  .np .fill {
-    background: var(--np-text);
+
+  .track:hover::before,
+  .track:hover .fill,
+  .track.scrubbing::before,
+  .track.scrubbing .fill {
+    height: 4px;
   }
+
   .knob {
     position: absolute;
     top: 50%;
-    width: 12px;
-    height: 12px;
-    margin: -6px 0 0 -6px;
+    width: 10px;
+    height: 10px;
+    margin: -5px 0 0 -5px;
     border-radius: 50%;
+    background: var(--text-primary);
+    opacity: 0;
+    transform: scale(0.75);
+    transition:
+      opacity 0.14s var(--ease-out),
+      transform 0.14s var(--ease-out);
+    pointer-events: none;
+  }
+
+  .track.np .knob {
     background: var(--np-text);
-    transition: transform 0.12s;
   }
+
+  .track.np .knob,
+  .track:hover .knob,
+  .track:focus-visible .knob,
+  .track.scrubbing .knob {
+    opacity: 1;
+    transform: scale(1);
+  }
+
   .knob.held {
-    transform: scale(1.4);
-  }
-  .track:hover .fill {
-    background: var(--accent, var(--accent-default));
+    transform: scale(1.3);
   }
 </style>

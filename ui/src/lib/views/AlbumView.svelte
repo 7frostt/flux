@@ -67,8 +67,8 @@
     <button class="secondary fit" onclick={load}><span class="trim">Try again</span></button>
   {:else}
     <header aria-busy="true">
-      <div class="cover art"></div>
-      <div class="info"><div class="ghost t1"></div><div class="ghost t2"></div></div>
+      <div class="skeleton art"></div>
+      <div class="info"><div class="skeleton ghost t1"></div><div class="skeleton ghost t2"></div></div>
     </header>
   {/if}
 </div>
@@ -76,24 +76,24 @@
 <style>
   .page {
     height: 100%;
-    padding: 0 32px 40px;
+    padding: 20px 24px 36px;
     display: flex;
     flex-direction: column;
     gap: 20px;
   }
   header {
-    margin-top: 76px;
+    margin-top: 0;
     display: flex;
-    gap: 28px;
+    gap: 24px;
     align-items: flex-end;
     flex-wrap: wrap;
   }
   .art {
-    width: 220px;
-    height: 220px;
-    border-radius: var(--r-lg);
+    width: 196px;
+    height: 196px;
+    border-radius: 10px;
     flex: none;
-    box-shadow: 0 12px 40px rgb(0 0 0 / 0.3);
+    border: 1px solid var(--border-subtle);
   }
   /* Phone: the cover centered and large under the back arrow, the details below it. */
   @media (max-width: 640px) {
@@ -152,25 +152,29 @@
   .secondary {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 44px;
-    padding: 0 20px;
-    border-radius: 999px;
-    font-weight: 700;
+    gap: 7px;
+    height: 38px;
+    padding: 0 16px;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 13.5px;
+    transition: opacity 0.14s var(--ease-out), background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
   }
   .primary {
-    background: var(--accent, var(--accent-default));
+    background: var(--accent);
     color: var(--on-accent);
   }
-  /* One filled button per screen (Play); the rest stay quiet until hovered. */
+  .primary:hover:not(:disabled) {
+    opacity: 0.92;
+  }
   .secondary {
-    background: transparent;
-    color: var(--muted);
-    padding: 0 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
   }
   .secondary:hover:not(:disabled) {
-    color: var(--text);
-    background: var(--raised);
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
   }
   .retry {
     margin-top: 76px;
@@ -187,7 +191,6 @@
     flex-direction: column;
   }
   .ghost {
-    background: var(--raised);
     border-radius: var(--r-md);
   }
   .t1 {

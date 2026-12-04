@@ -8,6 +8,8 @@ use hum_core::{Account, Engine, Library, Quality, Source, Track};
 #[cfg(target_os = "android")]
 mod android;
 #[cfg(not(target_os = "android"))]
+mod discord;
+#[cfg(not(target_os = "android"))]
 mod media;
 
 use std::path::PathBuf;
@@ -22,6 +24,8 @@ struct App {
     account: Arc<Account>,
     sync: Option<Sync>,
     account_radio: std::sync::atomic::AtomicBool,
+    #[cfg(not(target_os = "android"))]
+    discord: Arc<discord::DiscordRpc>,
 }
 
 impl App {
@@ -117,6 +121,45 @@ async fn previous(app: State<'_, App>) -> Res<()> {
 #[tauri::command]
 async fn jump(app: State<'_, App>, index: usize) -> Res<()> {
     app.engine.jump(index).await.map_err(err)
+}
+
+#[tauri::command]
+async fn play_next(app: State<'_, App>, track: Track) -> Res<()> {
+    app.engine.play_next(track).await.map_err(err)
+}
+
+#[tauri::command]
+async fn add_to_queue(app: State<'_, App>, track: Track) -> Res<()> {
+    app.engine.add_to_queue(track).await.map_err(err)
+}
+
+#[tauri::command]
+fn set_discord_rpc(app: State<'_, App>, enabled: bool) {
+    #[cfg(not(target_os = "android"))]
+    app.discord.set_enabled(enabled);
+    #[cfg(target_os = "android")]
+    let _ = (app, enabled);
+}
+
+#[tauri::command]
+fn set_discord_client_id(app: State<'_, App>, client_id: String) {
+    #[cfg(not(target_os = "android"))]
+    app.discord.set_client_id(client_id);
+    #[cfg(target_os = "android")]
+    let _ = (app, client_id);
+}
+
+#[tauri::command]
+fn discord_status(app: State<'_, App>) -> serde_json::Value {
+    #[cfg(not(target_os = "android"))]
+    {
+        serde_json::to_value(app.discord.status()).unwrap_or_default()
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        serde_json::json!({ "state": "disabled", "message": "Desktop only" })
+    }
 }
 
 fn lib(app: &App) -> Res<Library> {
@@ -328,13 +371,23 @@ async fn yt_playlist(app: State<'_, App>, id: String) -> Res<Vec<Track>> {
 }
 
 #[tauri::command]
-async fn lyrics(app: State<'_, App>, track: Track) -> Res<Option<hum_core::lyrics::Lyrics>> {
+async fn lyrics(
+    app: State<'_, App>,
+    track: Track,
+    duration: Option<f64>,
+) -> Res<Option<hum_core::lyrics::Lyrics>> {
     let l = lib(&app)?;
     let id = track.id.clone();
     if let Some(hit) = l.run(move |l| l.cached_lyrics(&id)).await.map_err(err)? {
-        return Ok(hit);
+        // Re-fetch once if the cached row predates duration-strict multi-candidate matching.
+        let fresh = hit
+            .as_ref()
+            .is_none_or(|ly| ly.version >= hum_core::lyrics::LYRICS_SCHEMA_VERSION);
+        if fresh {
+            return Ok(hit);
+        }
     }
-    let found = hum_core::lyrics::fetch(&app.http, app.engine.source(), &track)
+    let found = hum_core::lyrics::fetch_with_duration(&app.http, app.engine.source(), &track, duration)
         .await
         .map_err(err)?;
     let store = found.clone();
@@ -413,6 +466,11 @@ fn seek(app: State<'_, App>, secs: f64) {
 #[tauri::command]
 fn set_volume(app: State<'_, App>, volume: f64) {
     app.engine.set_volume(volume);
+}
+
+#[tauri::command]
+fn set_audio_fx(app: State<'_, App>, speed: f64, pitch_correction: bool, af: String) {
+    app.engine.set_audio_fx(speed, pitch_correction, af);
 }
 
 #[tauri::command]
@@ -777,6 +835,8 @@ pub fn run() {
             let hwnd = None;
             #[cfg(not(target_os = "android"))]
             media::spawn(app.handle().clone(), engine.clone(), hwnd);
+            #[cfg(not(target_os = "android"))]
+            let discord = discord::DiscordRpc::spawn(app.handle().clone(), engine.clone());
             let account = Arc::new(Account::open(app.path().app_data_dir()?.join("account")));
             let rotating = account.clone();
             tauri::async_runtime::spawn(async move {
@@ -798,6 +858,8 @@ pub fn run() {
                 account,
                 sync,
                 account_radio: Default::default(),
+                #[cfg(not(target_os = "android"))]
+                discord,
             });
             Ok(())
         })
@@ -814,10 +876,16 @@ pub fn run() {
             next,
             previous,
             jump,
+            play_next,
+            add_to_queue,
+            set_discord_rpc,
+            set_discord_client_id,
+            discord_status,
             toggle_pause,
             set_paused,
             seek,
             set_volume,
+            set_audio_fx,
             prefetch,
             set_quality,
             get_quality,

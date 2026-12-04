@@ -1,10 +1,22 @@
 target/
+src-tauri/target/
 node_modules/
+ui/node_modules/
 dist/
+ui/dist/
 *.log
 .env
+.env.*
 rustypipe_cache.json
 rustypipe_reports/
+
+# Local personal data, playback history, and credentials
+*.db
+*.sqlite
+*.sqlite3
+session.json
+account/
+cookies.txt
 
 # Windows CI: mpv dev package and the DLL bundled next to hum.exe
 /mpv/

@@ -2,7 +2,7 @@
   import { api, artistLine, artistLinks, fmtTime, img, type TrackNote } from '../api'
   import { cubicOut } from 'svelte/easing'
   import { flip } from 'svelte/animate'
-  import { closeNowPlaying, layout, player, ui, setAutoplay, setNpSheet, toggleLike, reason, openAddMenu, openAlbum, prefetchOnHover } from '../state.svelte'
+  import { closeNowPlaying, layout, player, ui, setAutoplay, setLyricsFullscreen, setNpSheet, setNpTab, toggleLike, reason, openAddMenu, openAlbum, prefetchOnHover } from '../state.svelte'
   import ArtistLinks from '../components/ArtistLinks.svelte'
   import Icon from '../components/Icon.svelte'
   import Progress from '../components/Progress.svelte'
@@ -11,13 +11,7 @@
   import RepeatButton from '../components/RepeatButton.svelte'
   import ShuffleButton from '../components/ShuffleButton.svelte'
 
-  // Remember which tab you left open.
-  let tab = $state<'next' | 'lyrics'>((localStorage.getItem('hum.npTab') as 'next' | 'lyrics') ?? 'lyrics')
-  $effect(() => {
-    try {
-      localStorage.setItem('hum.npTab', tab)
-    } catch {}
-  })
+  const tab = $derived(ui.npTab)
 
   // Up next is the whole queue: the songs already played above the current one, dimmed, so
   // tapping a song only moves the highlight and nothing jumps. The list keeps the current song
@@ -263,14 +257,27 @@
     }
   }
   function pickTab(t: 'next' | 'lyrics') {
-    tab = t
+    setNpTab(t)
     if (layout.phone) setNpSheet(true)
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (ui.lyricsFullscreen) return
+    const target = e.target as HTMLElement | null
+    if (target?.closest('input, textarea, [contenteditable]')) return
+    if (e.key === 'Escape') {
+      if (ui.npSheet) setNpSheet(false)
+      else close()
+    } else if (e.key.toLowerCase() === 'f' && tab === 'lyrics' && player.current) {
+      e.preventDefault()
+      setLyricsFullscreen(true)
+    }
   }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && (ui.npSheet ? setNpSheet(false) : close())} />
+<svelte:window onkeydown={onKey} />
 
-<div class="np" class:dragging role="dialog" aria-label="Now playing" in:sheet|global out:sheet|global={{ out: true }}
+<div class="np" class:dragging role="dialog" tabindex="-1" aria-label="Now playing" in:sheet|global out:sheet|global={{ out: true }}
   style:transform={dragY ? `translateY(${dragY}px)` : undefined}
   onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={cancel} onclickcapture={click}>
   <header>
@@ -375,7 +382,7 @@
               </p>
             {/if}
           </div>
-        {:else}
+        {:else if !ui.lyricsFullscreen}
           <Lyrics />
         {/if}
       </section>
@@ -393,8 +400,8 @@
     display: flex;
     flex-direction: column;
     color: var(--np-text);
-    background: radial-gradient(1100px 700px at 22% 30%, var(--np-bg, var(--np-bg-default)) 0%, var(--np-bg-2, var(--np-bg-2-default)) 100%);
-    transition: background 0.4s;
+    background: linear-gradient(165deg, var(--np-bg, var(--np-bg-default)) 0%, var(--np-bg-2, var(--np-bg-2-default)) 100%);
+    transition: background 0.35s var(--ease-out);
   }
   header {
     display: flex;
@@ -403,13 +410,18 @@
     padding: 16px 24px;
   }
   .round {
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    background: color-mix(in srgb, black 22%, transparent);
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--np-text) 8%, transparent);
+    border: 1px solid color-mix(in srgb, var(--np-text) 12%, transparent);
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: background-color 0.14s var(--ease-out);
+  }
+  .round:hover {
+    background: color-mix(in srgb, var(--np-text) 14%, transparent);
   }
   .from {
     font-size: 13px;
@@ -452,7 +464,8 @@
     border-radius: var(--r-lg);
     object-fit: cover;
     background: color-mix(in srgb, black 25%, transparent);
-    box-shadow: 0 24px 48px rgba(0, 0, 0, 0.35);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 24px 54px rgba(0, 0, 0, 0.45);
   }
   .meta {
     display: flex;
@@ -472,9 +485,17 @@
     justify-content: center;
     color: var(--np-muted);
     flex: none;
+    transition: color 0.18s var(--ease-out), background-color 0.18s var(--ease-out), transform 0.14s var(--ease-out);
+  }
+  .heart:hover {
+    color: var(--np-text);
+    background: rgba(255, 255, 255, 0.08);
+  }
+  .heart:active {
+    transform: scale(0.92);
   }
   .heart.on {
-    color: var(--np-text);
+    color: var(--accent);
   }
   h1 {
     font-size: 30px;
@@ -548,14 +569,18 @@
     justify-content: center;
   }
   .big {
-    width: 72px;
-    height: 72px;
+    width: 68px;
+    height: 68px;
     border-radius: 50%;
-    background: var(--np-text);
-    color: var(--np-bg-2, var(--np-bg-2-default));
+    background: var(--accent);
+    color: var(--on-accent);
     display: flex;
     align-items: center;
     justify-content: center;
+    transition: transform 0.14s var(--ease-out), opacity 0.14s var(--ease-out);
+  }
+  .big:active {
+    transform: scale(0.94);
   }
   .panel {
     flex: 999 1 420px;
@@ -563,10 +588,11 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 14px;
-    background: color-mix(in srgb, black 20%, transparent);
-    border-radius: var(--r-lg);
-    padding: 18px 20px;
+    gap: 12px;
+    background: color-mix(in srgb, var(--np-bg-2, #0d0d10) 78%, transparent);
+    border: 1px solid color-mix(in srgb, var(--np-text) 10%, transparent);
+    border-radius: 12px;
+    padding: 16px 18px;
   }
   /* Narrow windows: stack, and let the whole screen scroll instead. */
   @media (max-width: 900px) {
@@ -856,15 +882,21 @@
     gap: 6px;
   }
   .tabs button {
-    height: 40px;
-    padding: 0 18px;
-    border-radius: 999px;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 7px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--np-muted);
+    transition: background-color 0.14s var(--ease-out), color 0.14s var(--ease-out);
+  }
+  .tabs button:hover:not(.sel) {
+    color: var(--np-text);
+    background: color-mix(in srgb, var(--np-text) 7%, transparent);
   }
   .tabs button.sel {
-    background: var(--np-text);
-    color: var(--np-bg-2, var(--np-bg-2-default));
+    background: var(--accent);
+    color: var(--on-accent);
   }
   .auto {
     display: flex;
@@ -890,23 +922,22 @@
     align-items: center;
     gap: 12px;
     padding: 6px 8px;
-    border-radius: var(--r-md);
+    border-radius: 8px;
+    border: 1px solid transparent;
     text-align: left;
-    min-height: 52px;
+    min-height: 50px;
+    transition: background-color 0.14s var(--ease-out), opacity 0.2s var(--ease-out);
   }
   .qrow:hover {
-    background: color-mix(in srgb, var(--np-text) 8%, transparent);
+    background: color-mix(in srgb, var(--np-text) 7%, transparent);
   }
-  .qrow {
-    transition: background 0.25s, opacity 0.25s;
-  }
-  /* The song you tapped, playing; the ones you skipped to get there. */
   .qrow.now {
-    background: color-mix(in srgb, var(--np-text) 10%, transparent);
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   }
   .qrow.now .qt,
   .qrow.now .why {
-    color: var(--accent, var(--np-text));
+    color: var(--accent);
   }
   .qrow.past {
     opacity: 0.45;

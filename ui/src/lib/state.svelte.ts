@@ -1,7 +1,24 @@
-import { api, onSync, onUpdate, type AlbumPage, type ArtistPage, type HomeShelf, type QuickPicks, type SearchResults, type Palette, type PlaylistSummary, type DownloadStatus, type Quality, type Repeat, type Track } from './api'
+import { LogicalSize, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { api, onDiscordStatus, onSync, onUpdate, type AlbumPage, type ArtistPage, type DiscordStatus, type HomeShelf, type QuickPicks, type SearchResults, type Palette, type PlaylistSummary, type DownloadStatus, type Quality, type Repeat, type Track } from './api'
+import { buildMpvAudioFilter, EQ_PRESETS, sanitizeAudioFx, type AudioFxConfig, type EqPresetId } from './audioFx'
+import { applyThemeTokens, isThemeId, THEME_MAP, type ThemeId } from './themes'
 
 export type View = 'home' | 'search' | 'library' | 'settings' | 'playlist' | 'artist' | 'album'
 export type ThemePref = 'system' | 'dark' | 'light'
+export type LyricsStyle = 'karaoke' | 'mograph' | 'minimal'
+export type MographPreset = 'kinetic' | 'glitch' | 'cinematic' | 'hyper'
+export type Timeframe = '7d' | '30d' | 'all'
+
+export interface PlayLogEntry {
+  id: string
+  title: string
+  artist: string
+  artistId: string | null
+  duration: number
+  /** Unix timestamp in seconds */
+  playedAt: number
+}
 
 function load<T>(key: string, fallback: T): T {
   try {
@@ -28,16 +45,39 @@ class Player {
   paused = $state(true)
   /** 0-100, the player bar's slider. */
   volume = $state(100)
-  /** Wall-clock ms when `position` was last reported, for the progress bar's transition. */
-  positionAt = $state(0)
   lastTiming = $state<{ ms: number; cached: boolean } | null>(null)
   palette = $state<Palette | null>(null)
   liked = $state(false)
   loading = $state(false)
+  /** True while mpv is stalled/buffering (`paused-for-cache` or `core-idle`). */
+  buffering = $state(false)
   /** Auto quality stepped down to data saver because the connection stalled. */
   autoLow = $state(false)
 
   upNext = $derived(this.queue.slice(this.index + 1))
+}
+
+function initialThemeId(): ThemeId {
+  const stored = load<unknown>('flux.themeTemplate', null)
+  if (isThemeId(stored)) return stored
+  const legacy = load<ThemePref | null>('hum.theme', null)
+  if (legacy === 'light') return 'paper'
+  return 'obsidian'
+}
+
+function initialLyricsStyle(): LyricsStyle {
+  const s = load<unknown>('flux.lyricsStyle', 'karaoke')
+  return s === 'karaoke' || s === 'mograph' || s === 'minimal' ? s : 'karaoke'
+}
+
+function initialMographPreset(): MographPreset {
+  const p = load<unknown>('flux.mographPreset', 'kinetic')
+  return p === 'kinetic' || p === 'glitch' || p === 'cinematic' || p === 'hyper' ? p : 'kinetic'
+}
+
+function initialTimeframe(): Timeframe {
+  const t = load<unknown>('flux.timeframe', '7d')
+  return t === '7d' || t === '30d' || t === 'all' ? t : '7d'
 }
 
 class Ui {
@@ -45,8 +85,16 @@ class Ui {
   nowPlayingOpen = $state(false)
   /** Phone Now Playing: the Up next and lyrics sheet is pulled up over the player. */
   npSheet = $state(false)
+  npTab = $state<'next' | 'lyrics'>(load<'next' | 'lyrics'>('hum.npTab', 'lyrics'))
+  lyricsStyle = $state<LyricsStyle>(initialLyricsStyle())
+  mographPreset = $state<MographPreset>(initialMographPreset())
+  lyricsFullscreen = $state(false)
+  miniPlayer = $state(false)
+  audioFxOpen = $state(false)
+  timeframe = $state<Timeframe>(initialTimeframe())
   query = $state('')
-  theme = $state<ThemePref>(load<ThemePref>('hum.theme', 'system'))
+  themeId = $state<ThemeId>(initialThemeId())
+  theme = $state<ThemePref>(load<ThemePref>('hum.theme', 'dark'))
   // 'normal' was the same stream as 'high' and is gone from Settings.
   quality = $state<Quality>(load<Quality>('hum.quality', 'auto') === 'normal' ? 'high' : load<Quality>('hum.quality', 'auto'))
   autoplay = $state(load('hum.autoplay', true))
@@ -58,6 +106,9 @@ class Ui {
   meteredDownloads = $state(load('hum.meteredDownloads', false))
   normalize = $state(load('hum.normalize', true))
   accountRadio = $state(load('hum.accountRadio', false))
+  discordRpc = $state(load('flux.discordRpc', true))
+  discordClientId = $state(load('flux.discordClientId', ''))
+  discordStatus = $state<DiscordStatus>({ state: 'disconnected', message: 'Checking Discord...' })
   toast = $state<string | null>(null)
   /** A report the toast offers to copy (a song that wouldn't play). */
   toastDetails = $state<string | null>(null)
@@ -80,6 +131,354 @@ class Ui {
 
 export const player = new Player()
 export const ui = new Ui()
+
+// ---- single source-of-truth playback clock & lyric sync state -------------
+
+let anchorMpvTime = 0
+let anchorPerfTime = 0
+let lastMpvTime = 0
+let playbackSpeed = 1
+let clockAnchored = false
+/** True after track switch until mpv reports its first real audio timestamp. */
+let clockWaitingForAudio = false
+
+/** Bumped ONLY on discrete clock events (seek, pause/resume, buffering, track change)
+ *  so 60fps RAF consumers never tear down and restart on steady mpv ticks. */
+export const clockState = $state({ seq: 0 })
+
+export function snapPlaybackClock(secs: number, now = performance.now(), bumpSeq = true) {
+  const clamped = Math.max(0, secs)
+  anchorMpvTime = clamped
+  anchorPerfTime = now
+  lastMpvTime = clamped
+  clockAnchored = true
+  if (bumpSeq) clockState.seq++
+}
+
+export function getMpvRawTime(): number {
+  return lastMpvTime
+}
+
+export function getLivePlaybackTime(now = performance.now()): number {
+  if (!clockAnchored) return player.position
+  if (player.paused || player.loading || player.buffering || clockWaitingForAudio) return anchorMpvTime
+  const elapsed = Math.max(0, (now - anchorPerfTime) / 1000)
+  const live = anchorMpvTime + elapsed * playbackSpeed
+  return player.duration > 0 ? Math.min(live, player.duration + 0.5) : live
+}
+
+function syncMpvPosition(secs: number, now = performance.now()) {
+  const clean = Math.max(0, secs)
+  lastMpvTime = clean
+  const wasLocked = clockWaitingForAudio || player.loading || player.buffering
+  clockWaitingForAudio = false
+  if (!clockAnchored || player.paused || wasLocked) {
+    snapPlaybackClock(clean, now, false)
+    return
+  }
+  const predicted = anchorMpvTime + Math.max(0, (now - anchorPerfTime) / 1000) * playbackSpeed
+  const drift = clean - predicted
+  if (Math.abs(drift) > 0.1) {
+    // Immediately resync on seek, stall recovery, or >100ms drift
+    anchorMpvTime = clean
+    anchorPerfTime = now
+  } else {
+    // Tightly track mpv's 75ms live speaker clock without jitter
+    anchorMpvTime = Math.max(0, predicted + drift * 0.45)
+    anchorPerfTime = now
+  }
+}
+
+export function seekPlayback(secs: number) {
+  const clamped = Math.max(0, player.duration > 0 ? Math.min(secs, player.duration) : secs)
+  const now = performance.now()
+  player.position = clamped
+  clockWaitingForAudio = false
+  snapPlaybackClock(clamped, now, true)
+  return api.seek(clamped)
+}
+
+export const lyricDebug = $state<{
+  activeLineAt: number | null
+  matchedTitle: string
+  matchedDuration: number | null
+  source: string
+}>({
+  activeLineAt: null,
+  matchedTitle: '',
+  matchedDuration: null,
+  source: '',
+})
+
+// ---- Pro Audio FX & 10-Band Equalizer (mpv filters + playback speed) ------
+export const audioFx = $state<AudioFxConfig>(sanitizeAudioFx(load<unknown>('flux.audioFx', null)))
+playbackSpeed = audioFx.speed
+
+let audioFxTimer: ReturnType<typeof setTimeout> | undefined
+export function applyAudioFx(immediate = false) {
+  // Keep interpolated lyric clock locked to active playback speed!
+  const now = performance.now()
+  if (clockAnchored) {
+    anchorMpvTime = getLivePlaybackTime(now)
+    anchorPerfTime = now
+  }
+  playbackSpeed = audioFx.speed
+  save('flux.audioFx', audioFx)
+
+  const send = () => {
+    const af = buildMpvAudioFilter(audioFx)
+    const pitchCorrection = !audioFx.slowedReverb
+    api.setAudioFx(audioFx.speed, pitchCorrection, af).catch(() => {})
+  }
+  clearTimeout(audioFxTimer)
+  if (immediate) send()
+  else audioFxTimer = setTimeout(send, 45)
+}
+
+export function setEqBand(index: number, db: number) {
+  if (index < 0 || index >= 10) return
+  audioFx.gains[index] = Math.max(-12, Math.min(12, Math.round(db * 2) / 2))
+  audioFx.preset = 'custom'
+  applyAudioFx(false)
+}
+
+export function setEqPreset(id: Exclude<EqPresetId, 'custom'>) {
+  const found = EQ_PRESETS.find((p) => p.id === id)
+  if (!found) return
+  audioFx.gains = [...found.gains]
+  audioFx.preset = id
+  applyAudioFx(true)
+}
+
+export function setPlaybackSpeed(speed: number) {
+  const clamped = Math.max(0.5, Math.min(2.0, Math.round(speed * 20) / 20))
+  audioFx.speed = clamped
+  if (!audioFx.slowedReverb) audioFx.savedSpeed = clamped
+  else audioFx.slowedReverb = false
+  applyAudioFx(false)
+}
+
+export function toggleSlowedReverb() {
+  if (!audioFx.slowedReverb) {
+    audioFx.savedSpeed = audioFx.speed
+    audioFx.slowedReverb = true
+    audioFx.speed = 0.85
+  } else {
+    audioFx.slowedReverb = false
+    audioFx.speed = audioFx.savedSpeed || 1.0
+  }
+  applyAudioFx(true)
+}
+
+export function resetAudioFx() {
+  audioFx.gains = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  audioFx.preset = 'flat'
+  audioFx.slowedReverb = false
+  audioFx.speed = 1.0
+  audioFx.savedSpeed = 1.0
+  applyAudioFx(true)
+}
+
+export const lyricOffsets = $state<Record<string, number>>(load<Record<string, number>>('flux.lyricOffsets', {}))
+
+export function getLyricOffset(trackId?: string | null): number {
+  if (!trackId) return 0
+  const v = lyricOffsets[trackId]
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0
+}
+
+export function setLyricOffset(secs: number, trackId = player.current?.id): number {
+  if (!trackId) return 0
+  const next = Math.round(Math.max(-15, Math.min(15, secs)) * 10) / 10
+  if (Math.abs(next) < 0.05) {
+    delete lyricOffsets[trackId]
+    save('flux.lyricOffsets', lyricOffsets)
+    return 0
+  }
+  lyricOffsets[trackId] = next
+  save('flux.lyricOffsets', lyricOffsets)
+  return next
+}
+
+export function adjustLyricOffset(delta: number, trackId = player.current?.id) {
+  if (!trackId) return
+  setLyricOffset(getLyricOffset(trackId) + delta, trackId)
+}
+
+export function resetLyricOffset(trackId = player.current?.id) {
+  if (!trackId) return
+  delete lyricOffsets[trackId]
+  save('flux.lyricOffsets', lyricOffsets)
+}
+
+export function syncLyricsToLine(lineAt: number, trackId = player.current?.id) {
+  if (!trackId) return
+  const audioNow = getLivePlaybackTime()
+  const applied = setLyricOffset(lineAt - audioNow, trackId)
+  showToast(`Synced lyrics (${formatLyricOffset(applied)})`)
+}
+
+export function formatLyricOffset(offset: number): string {
+  if (Math.abs(offset) < 0.05) return '0.0s'
+  return `${offset > 0 ? '+' : ''}${offset.toFixed(1)}s`
+}
+
+// Per-track chosen LRCLIB synced candidate index (< 1/3 > switcher)
+const savedLyricVariants = $state<Record<string, number>>(load<Record<string, number>>('flux.lyricVariants', {}))
+
+export const lyricVersions = $state<{ trackId: string | null; count: number; index: number; label: string }>({
+  trackId: null,
+  count: 0,
+  index: 0,
+  label: '',
+})
+
+export function getSavedLyricVariant(trackId?: string | null): number {
+  if (!trackId) return 0
+  const v = savedLyricVariants[trackId]
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : 0
+}
+
+export function setLyricVersionState(trackId: string | null, count: number, index: number, label: string) {
+  lyricVersions.trackId = trackId
+  lyricVersions.count = count
+  lyricVersions.index = index
+  lyricVersions.label = label
+}
+
+export function stepLyricVersion(delta: number) {
+  const { trackId, count, index } = lyricVersions
+  if (!trackId || count <= 1) return
+  const next = (index + delta + count) % count
+  savedLyricVariants[trackId] = next
+  lyricVersions.index = next
+  save('flux.lyricVariants', savedLyricVariants)
+}
+
+/** Local listening log persisted in localStorage: logs plays that pass 30 seconds. */
+export const listeningLog = $state<{ entries: PlayLogEntry[] }>({
+  entries: load<unknown[]>('flux.listeningLog', []).filter(
+    (e): e is PlayLogEntry => typeof e === 'object' && e !== null && typeof (e as PlayLogEntry).id === 'string',
+  ),
+})
+
+let loggedPlayKey = ''
+function recordPlayIfEligible(track: Track | null, positionSecs: number) {
+  if (!track || positionSecs < 30) return
+  const key = `${track.id}:${player.index}`
+  if (loggedPlayKey === key) return
+  loggedPlayKey = key
+  const entry: PlayLogEntry = {
+    id: track.id,
+    title: track.title,
+    artist: track.artists[0] ?? 'Unknown artist',
+    artistId: track.artist_id ?? null,
+    duration: track.duration && track.duration > 0 ? track.duration : Math.round(positionSecs),
+    playedAt: Math.floor(Date.now() / 1000),
+  }
+  listeningLog.entries = [entry, ...listeningLog.entries].slice(0, 1000)
+  save('flux.listeningLog', listeningLog.entries)
+}
+
+export function clearListeningLog() {
+  listeningLog.entries = []
+  loggedPlayKey = ''
+  save('flux.listeningLog', [])
+}
+
+export function setTimeframe(tf: Timeframe) {
+  ui.timeframe = tf
+  save('flux.timeframe', tf)
+}
+
+export function setNpTab(tab: 'next' | 'lyrics') {
+  ui.npTab = tab
+  save('hum.npTab', tab)
+}
+
+export function setLyricsStyle(style: LyricsStyle) {
+  ui.lyricsStyle = style
+  save('flux.lyricsStyle', style)
+}
+
+export function setMographPreset(preset: MographPreset) {
+  ui.mographPreset = preset
+  save('flux.mographPreset', preset)
+}
+
+export async function setLyricsFullscreen(open: boolean) {
+  if (open && ui.miniPlayer) await setMiniPlayer(false)
+  ui.lyricsFullscreen = open
+  try {
+    await getCurrentWindow().setFullscreen(open)
+  } catch {
+    try {
+      if (open && !document.fullscreenElement) await document.documentElement.requestFullscreen()
+      else if (!open && document.fullscreenElement) await document.exitFullscreen()
+    } catch {
+      /* pure viewport overlay still works cleanly */
+    }
+  }
+}
+
+let savedWindowBounds: {
+  size: PhysicalSize
+  position: PhysicalPosition
+  maximized: boolean
+} | null = null
+
+export async function setMiniPlayer(open: boolean) {
+  if (open === ui.miniPlayer) return
+  if (open) {
+    if (ui.lyricsFullscreen) await setLyricsFullscreen(false)
+    ui.audioFxOpen = false
+    ui.addMenu = null
+    try {
+      const win = getCurrentWindow()
+      const maximized = await win.isMaximized()
+      const size = await win.innerSize()
+      const position = await win.outerPosition()
+      savedWindowBounds = { size, position, maximized }
+      if (maximized) await win.unmaximize()
+      await win.setMinSize(new LogicalSize(300, 100))
+      await win.setDecorations(false)
+      await win.setAlwaysOnTop(true)
+      await win.setSize(new LogicalSize(360, 115))
+    } catch {
+      /* still render compact overlay cleanly in non-Tauri preview */
+    }
+    ui.miniPlayer = true
+  } else {
+    ui.miniPlayer = false
+    try {
+      const win = getCurrentWindow()
+      await win.setAlwaysOnTop(false)
+      await win.setDecorations(true)
+      await win.setMinSize(new LogicalSize(720, 520))
+      if (savedWindowBounds) {
+        if (savedWindowBounds.maximized) {
+          await win.maximize()
+        } else {
+          await win.setSize(savedWindowBounds.size)
+          await win.setPosition(savedWindowBounds.position)
+        }
+      } else {
+        await win.setSize(new LogicalSize(1280, 800))
+      }
+    } catch {
+      /* non-Tauri fallback */
+    }
+  }
+}
+
+export function toggleMiniPlayer() {
+  void setMiniPlayer(!ui.miniPlayer)
+}
+
+export function openLyrics() {
+  setNpTab('lyrics')
+  openNowPlaying()
+}
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined
 export function showToast(msg: string, details: string | null = null) {
@@ -201,6 +600,8 @@ export function setNpSheet(open: boolean) {
 
 /** Bumped when Search is asked for while it's already open: back to the top, field focused. */
 export const searchFocus = $state({ n: 0 })
+/** Bumped when the user presses Enter in the top search bar to run immediately. */
+export const searchSubmit = $state({ n: 0 })
 
 export function go(view: View) {
   if (view === 'search' && ui.view === 'search' && !ui.nowPlayingOpen) searchFocus.n++
@@ -330,10 +731,20 @@ export function shuffled<T>(list: T[]): T[] {
   return t
 }
 
+export function setThemeId(id: ThemeId) {
+  ui.themeId = id
+  ui.theme = THEME_MAP[id].scheme
+  save('flux.themeTemplate', id)
+  save('hum.theme', ui.theme)
+  applyTheme()
+}
+
 export function setTheme(t: ThemePref) {
   ui.theme = t
   save('hum.theme', t)
-  applyTheme()
+  if (t === 'light') setThemeId('paper')
+  else if (ui.themeId === 'paper') setThemeId('obsidian')
+  else applyTheme()
 }
 
 export function setQuality(q: Quality) {
@@ -416,12 +827,11 @@ export function setRepeat(r: Repeat) {
 }
 
 function isDark(): boolean {
-  if (ui.theme === 'system') return matchMedia('(prefers-color-scheme: dark)').matches
-  return ui.theme === 'dark'
+  return (THEME_MAP[ui.themeId] ?? THEME_MAP.obsidian).scheme === 'dark'
 }
 
 export function applyTheme() {
-  document.documentElement.dataset.theme = isDark() ? 'dark' : 'light'
+  applyThemeTokens(ui.themeId)
   applyPalette()
 }
 
@@ -444,7 +854,8 @@ function applyPalette() {
   const root = document.documentElement.style
   const p = player.palette
   if (!p) {
-    root.removeProperty('--accent')
+    root.removeProperty('--cover-accent')
+    root.removeProperty('--cover-accent-rgb')
     root.removeProperty('--np-bg')
     root.removeProperty('--np-bg-2')
     return
@@ -452,17 +863,18 @@ function applyPalette() {
   const dark = isDark()
   const [vh, vs] = toHsl(p.vivid)
   const [dh, ds] = toHsl(p.dominant)
-  // Accent: the hue the Now Playing background is made of, so the two match (a pink cover
-  // with a lime detail had a lime logo over a pink screen). A dull main color (beige, brown,
-  // a grey-blue sky) would make a dull accent, so the cover's most vivid hue stands in then.
   const [ah, as] = ds >= 0.35 ? [dh, ds] : [vh, vs]
-  const accent: Hsl = [ah, Math.max(as, 0.45), dark ? 0.66 : 0.4]
-  // Now Playing: a deep (or pale) shade of the cover's dominant color.
-  const bg: Hsl = dark ? [dh, Math.min(ds, 0.5), 0.17] : [dh, Math.min(ds, 0.45), 0.9]
-  const bg2: Hsl = dark ? [dh, Math.min(ds, 0.5), 0.1] : [dh, Math.min(ds, 0.4), 0.82]
-  // A colorless cover (black and white, grey) has no hue worth amplifying: stay neutral.
-  if (as < 0.18) root.removeProperty('--accent')
-  else root.setProperty('--accent', hsl(accent))
+  const accent: Hsl = [ah, Math.max(as, 0.45), dark ? 0.68 : 0.44]
+  const rgbSource = ds >= 0.35 ? p.dominant : p.vivid
+  const bg: Hsl = dark ? [dh, Math.min(ds, 0.48), 0.14] : [dh, Math.min(ds, 0.38), 0.91]
+  const bg2: Hsl = dark ? [dh, Math.min(ds, 0.45), 0.07] : [dh, Math.min(ds, 0.32), 0.85]
+  if (as < 0.18) {
+    root.removeProperty('--cover-accent')
+    root.removeProperty('--cover-accent-rgb')
+  } else {
+    root.setProperty('--cover-accent', hsl(accent))
+    root.setProperty('--cover-accent-rgb', `${rgbSource.r}, ${rgbSource.g}, ${rgbSource.b}`)
+  }
   root.setProperty('--np-bg', hsl(bg))
   root.setProperty('--np-bg-2', hsl(bg2))
 }
@@ -473,6 +885,53 @@ export function setNormalize(on: boolean) {
   ui.normalize = on
   save('hum.normalize', on)
   api.setNormalize(on)
+}
+
+export function setDiscordRpc(on: boolean) {
+  ui.discordRpc = on
+  save('flux.discordRpc', on)
+  api.setDiscordRpc(on).catch(() => {})
+}
+
+export function setDiscordClientId(id: string) {
+  const cleaned = id.trim()
+  ui.discordClientId = cleaned
+  save('flux.discordClientId', cleaned)
+  api.setDiscordClientId(cleaned).catch(() => {})
+}
+
+export async function playNextTrack(track: Track) {
+  try {
+    await api.playNext(track)
+    showToast(`Playing next: ${track.title}`)
+  } catch (e) {
+    showToast(String(e))
+  }
+}
+
+export async function addToQueueTrack(track: Track) {
+  try {
+    await api.addToQueue(track)
+    showToast(`Added to queue: ${track.title}`)
+  } catch (e) {
+    showToast(String(e))
+  }
+}
+
+export async function copyTrackInfo(track: Track) {
+  const artist = track.artists.join(', ')
+  const text = artist ? `${track.title} - ${artist}` : track.title
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const area = document.createElement('textarea')
+    area.value = text
+    document.body.append(area)
+    area.select()
+    document.execCommand('copy')
+    area.remove()
+  }
+  showToast(`Copied: ${text}`)
 }
 
 // Sleep timer: pause after some minutes or at the end of this song, fading out over the last
@@ -504,7 +963,7 @@ function sleepStep() {
   let fadeFor: number
   if (sleep.endOfSong) {
     if (!player.duration) return
-    const pos = player.position + (player.paused ? 0 : (performance.now() - player.positionAt) / 1000)
+    const pos = getLivePlaybackTime()
     left = player.duration - pos - 1 // pause just before mpv moves on to the next song
     fadeFor = 10
   } else if (sleep.until) {
@@ -550,10 +1009,12 @@ async function restoreSession() {
   player.index = s.index
   player.current = track
   player.position = s.position
-  player.positionAt = performance.now()
   player.duration = track.duration ?? 0
   player.paused = !playing
   player.loading = false
+  player.buffering = false
+  clockWaitingForAudio = false
+  snapPlaybackClock(s.position, performance.now(), true)
   api.isLiked(track.id).then((l) => (player.liked = l)).catch(() => {})
   if (track.thumb) {
     api
@@ -580,6 +1041,11 @@ export async function startListening() {
   refreshDownloads()
   api.setNormalize(ui.normalize)
   api.setAccountRadio(ui.accountRadio)
+  if (ui.discordClientId) api.setDiscordClientId(ui.discordClientId).catch(() => {})
+  api.setDiscordRpc(ui.discordRpc).catch(() => {})
+  api.discordStatus().then((s) => (ui.discordStatus = s)).catch(() => {})
+  onDiscordStatus((s) => (ui.discordStatus = s)).catch(() => {})
+  applyAudioFx(true)
   refreshRecent()
   refreshPlaylists()
   onSync(
@@ -592,12 +1058,16 @@ export async function startListening() {
   await onUpdate((u) => {
     switch (u.type) {
       case 'now_playing': {
+        const now = performance.now()
+        loggedPlayKey = ''
         player.current = u.track
         player.index = u.index
         player.position = u.position
-        player.positionAt = performance.now()
         player.duration = u.track.duration ?? 0
         player.loading = true
+        player.buffering = true
+        clockWaitingForAudio = true
+        snapPlaybackClock(u.position, now, true)
         // Loading a song always unpauses mpv, and mpv only reports pause when it changes, so
         // the first song after startup would otherwise keep showing the play triangle.
         player.paused = false
@@ -625,17 +1095,47 @@ export async function startListening() {
         player.queue = u.tracks
         player.index = u.index
         break
-      case 'position':
+      case 'position': {
+        const now = performance.now()
+        const advanced = u.secs > player.position + 0.02
+        if (player.buffering && advanced) {
+          player.buffering = false
+        }
+        syncMpvPosition(u.secs, now)
         player.position = u.secs
-        player.positionAt = performance.now()
         player.loading = false
+        recordPlayIfEligible(player.current, u.secs)
         break
+      }
       case 'duration':
         player.duration = u.secs
         break
-      case 'paused':
+      case 'paused': {
+        const now = performance.now()
+        if (u.paused && !player.paused) {
+          const frozen = getLivePlaybackTime(now)
+          snapPlaybackClock(frozen, now, true)
+          player.position = frozen
+        } else if (!u.paused && player.paused) {
+          anchorPerfTime = now
+          clockState.seq++
+        }
         player.paused = u.paused
         break
+      }
+      case 'buffering': {
+        const now = performance.now()
+        if (u.buffering && !player.buffering) {
+          const frozen = getLivePlaybackTime(now)
+          snapPlaybackClock(frozen, now, true)
+          player.position = frozen
+        } else if (!u.buffering && player.buffering) {
+          anchorPerfTime = now
+          clockState.seq++
+        }
+        player.buffering = u.buffering
+        break
+      }
       case 'timing':
         player.lastTiming = { ms: u.ms, cached: u.cached }
         player.loading = false
@@ -831,10 +1331,14 @@ export async function playArtistTop(id: string) {
 }
 
 export async function newPlaylistFromSidebar() {
-  const id = await api.createPlaylist('New playlist')
-  await refreshPlaylists()
-  ui.renameNext = true
-  openPlaylist(id)
+  try {
+    const id = await api.createPlaylist('New playlist')
+    await refreshPlaylists()
+    ui.renameNext = true
+    openPlaylist(id)
+  } catch (e) {
+    showToast(String(e))
+  }
 }
 
 export function openAddMenu(tracks: Track[], e: MouseEvent) {

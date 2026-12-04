@@ -100,25 +100,22 @@
 <style>
   .page {
     height: 100%;
-    padding: 28px 32px 40px;
+    padding: 20px 24px 36px;
     display: flex;
     flex-direction: column;
     gap: 16px;
   }
   h1 {
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 700;
+    letter-spacing: -0.025em;
   }
   p {
     margin: 0;
   }
-  /* Sits under the title, closer than the page's 16px gap. */
   .count {
-    margin-top: -12px;
-    font-size: 14px;
-  }
-  .phone-only {
-    display: none;
+    margin-top: -10px;
+    font-size: 13px;
   }
   .actions {
     display: flex;
@@ -129,49 +126,57 @@
   .secondary {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 44px;
-    padding: 0 20px;
-    border-radius: 999px;
-    font-weight: 700;
+    gap: 7px;
+    height: 38px;
+    padding: 0 16px;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 13.5px;
+    transition: opacity 0.14s var(--ease-out), background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
   }
   .primary {
-    background: var(--accent, var(--accent-default));
+    background: var(--accent);
     color: var(--on-accent);
   }
+  .primary:hover {
+    opacity: 0.92;
+  }
   .secondary {
-    color: var(--muted);
-    padding: 0 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
   }
   .secondary:hover {
-    color: var(--text);
-    background: var(--raised);
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
   }
   .pl {
     display: flex;
     align-items: center;
     gap: 14px;
-    min-height: 64px;
-    padding: 6px 8px;
-    margin: 0 -8px;
-    border-radius: var(--r-md);
+    min-height: 60px;
+    padding: 6px 10px;
+    margin: 0 -10px;
+    border-radius: 8px;
     text-align: left;
   }
   .pl:hover {
-    background: var(--raised);
+    background: var(--bg-surface);
   }
   .new {
-    width: 52px;
-    height: 52px;
+    width: 48px;
+    height: 48px;
     flex: none;
     border-radius: 8px;
-    background: var(--raised);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
     display: flex;
     align-items: center;
     justify-content: center;
   }
   .new.liked {
-    background: var(--accent, var(--accent-default));
+    background: var(--accent);
+    border-color: transparent;
     color: var(--on-accent);
   }
   .text {
@@ -183,10 +188,9 @@
     font-weight: 600;
   }
   .s {
-    font-size: 13px;
+    font-size: 12.5px;
   }
   @media (max-width: 640px) {
-    /* Room for the back button above the title. */
     h1.sub {
       margin-top: 40px;
     }
@@ -194,6 +198,7 @@
   .list {
     display: flex;
     flex-direction: column;
-    max-width: 760px;
+    gap: 2px;
+    max-width: 780px;
   }
 </style>

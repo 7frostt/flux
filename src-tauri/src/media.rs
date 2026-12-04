@@ -35,8 +35,8 @@ fn run(
     mut updates: tokio::sync::broadcast::Receiver<Update>,
 ) -> Result<(), String> {
     let config = PlatformConfig {
-        display_name: "hum",
-        dbus_name: "hum",
+        display_name: "Flux",
+        dbus_name: "flux",
         hwnd: hwnd.map(|h| h as *mut std::ffi::c_void),
     };
     let mut controls = MediaControls::new(config).map_err(|e| format!("{e:?}"))?;

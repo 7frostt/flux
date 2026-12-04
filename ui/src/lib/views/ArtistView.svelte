@@ -92,7 +92,7 @@
     <button class="secondary fit" onclick={load}><span class="trim">Try again</span></button>
   {:else}
     <header class="hero plain loading" aria-busy="true">
-      <div class="who"><div class="ghost name"></div><div class="ghost subs-ghost"></div></div>
+      <div class="who"><div class="skeleton ghost name"></div><div class="skeleton ghost subs-ghost"></div></div>
     </header>
   {/if}
 </div>
@@ -100,20 +100,19 @@
 <style>
   .page {
     height: 100%;
-    padding: 0 32px 40px;
+    padding: 0 24px 36px;
     display: flex;
     flex-direction: column;
-    gap: 28px;
+    gap: 24px;
   }
   .hero {
     position: relative;
-    /* Up by the page's 28px gap too (it sits under the zero-height back button strip). */
-    margin: -28px -32px -8px;
-    height: clamp(240px, 30vw, 360px);
+    margin: 0 -24px -8px;
+    height: clamp(220px, 28vw, 320px);
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
-    padding: 76px 32px 0;
+    padding: 32px 24px 0;
     flex: none;
     overflow: hidden;
   }
@@ -175,25 +174,29 @@
   .secondary {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 44px;
-    padding: 0 20px;
-    border-radius: 999px;
-    font-weight: 700;
+    gap: 7px;
+    height: 38px;
+    padding: 0 16px;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 13.5px;
+    transition: opacity 0.14s var(--ease-out), background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
   }
   .primary {
-    background: var(--accent, var(--accent-default));
+    background: var(--accent);
     color: var(--on-accent);
   }
-  /* One filled button per screen (Play); the rest stay quiet until hovered. */
+  .primary:hover:not(:disabled) {
+    opacity: 0.92;
+  }
   .secondary {
-    background: transparent;
-    color: var(--muted);
-    padding: 0 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
   }
   .secondary:hover:not(:disabled) {
-    color: var(--text);
-    background: var(--raised);
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
   }
   .fit {
     align-self: flex-start;
@@ -213,11 +216,10 @@
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-    gap: 24px 20px;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 20px;
   }
   .ghost {
-    background: var(--raised);
     border-radius: var(--r-md);
   }
   .ghost.name {

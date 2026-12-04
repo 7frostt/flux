@@ -67,13 +67,13 @@
     z-index: 30;
     width: 200px;
     padding: 6px;
-    border-radius: var(--r-lg);
-    background: var(--raised);
-    border: 1px solid var(--line);
-    box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+    border-radius: 10px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.42);
     display: flex;
     flex-direction: column;
-    color: var(--text);
+    color: var(--text-primary);
   }
   .menu.down {
     bottom: auto;

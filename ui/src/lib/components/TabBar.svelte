@@ -30,7 +30,8 @@
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     padding: 4px 8px calc(4px + env(safe-area-inset-bottom));
-    background: var(--bar);
+    background: var(--bg-surface);
+    border-top: 1px solid var(--border-subtle);
   }
   .tab {
     display: flex;
@@ -39,14 +40,14 @@
     justify-content: center;
     gap: 3px;
     min-height: 56px;
-    color: var(--muted);
+    color: var(--text-muted);
     font-size: 11px;
     font-weight: 600;
-    border-radius: var(--r-md);
+    border-radius: 8px;
     -webkit-tap-highlight-color: transparent;
   }
   .tab.active {
-    color: var(--text);
+    color: var(--accent);
   }
   .tab.active span {
     font-weight: 700;

@@ -18,8 +18,24 @@ export interface Track {
 export interface TrackNote { liked: boolean; plays: number; last_played: number | null; skipped_recently: boolean }
 export interface HistoryEntry { track: Track; played_at: number; outcome: 'completed' | 'skipped_early' | 'skipped_late' }
 
-export interface LyricLine { at: number; text: string }
-export interface Lyrics { lines: LyricLine[] | null; plain: string | null; source: string }
+export interface LyricWord { at: number; text: string }
+export interface LyricLine { at: number; text: string; words?: LyricWord[] }
+export interface LyricCandidate {
+  id: number | null
+  track_name: string
+  artist_name: string
+  album_name: string | null
+  duration: number | null
+  lines: LyricLine[]
+  source: string
+}
+export interface Lyrics {
+  lines: LyricLine[] | null
+  plain: string | null
+  source: string
+  candidates?: LyricCandidate[]
+  version?: number
+}
 
 export type Repeat = 'off' | 'all' | 'one'
 
@@ -54,6 +70,7 @@ export type Update =
   | { type: 'position'; secs: number }
   | { type: 'duration'; secs: number }
   | { type: 'paused'; paused: boolean }
+  | { type: 'buffering'; buffering: boolean }
   | { type: 'timing'; video_id: string; ms: number; cached: boolean }
   | { type: 'error'; message: string; details: string | null }
   | { type: 'auto_quality'; low: boolean }
@@ -71,10 +88,17 @@ export const api = {
   next: () => invoke<void>('next'),
   previous: () => invoke<void>('previous'),
   jump: (index: number) => invoke<void>('jump', { index }),
+  playNext: (track: Track) => invoke<void>('play_next', { track }),
+  addToQueue: (track: Track) => invoke<void>('add_to_queue', { track }),
+  setDiscordRpc: (enabled: boolean) => invoke<void>('set_discord_rpc', { enabled }),
+  setDiscordClientId: (clientId: string) => invoke<void>('set_discord_client_id', { clientId }),
+  discordStatus: () => invoke<DiscordStatus>('discord_status'),
   togglePause: () => invoke<void>('toggle_pause'),
   restoreQueue: (tracks: Track[], index: number, position: number) => invoke<void>('restore_queue', { tracks, index, position }),
   seek: (secs: number) => invoke<void>('seek', { secs }),
   setVolume: (volume: number) => invoke<void>('set_volume', { volume }),
+  setAudioFx: (speed: number, pitchCorrection: boolean, af: string) =>
+    invoke<void>('set_audio_fx', { speed, pitchCorrection, af }),
   setPaused: (paused: boolean) => invoke<void>('set_paused', { paused }),
   prefetch: (id: string) => invoke<void>('prefetch', { id }),
   setQuality: (quality: Quality) => invoke<void>('set_quality', { quality }),
@@ -102,7 +126,8 @@ export const api = {
   clearHistory: () => invoke<void>('clear_history'),
   blockedArtists: () => invoke<{ key: string; name: string }[]>('blocked_artists'),
   ytPlaylist: (id: string) => invoke<Track[]>('yt_playlist', { id }),
-  lyrics: (track: Track) => invoke<Lyrics | null>('lyrics', { track }),
+  lyrics: (track: Track, duration?: number) =>
+    invoke<Lyrics | null>('lyrics', { track, duration: duration && duration > 0 ? duration : null }),
   playlists: () => invoke<PlaylistSummary[]>('playlists'),
   playlist: (id: number) => invoke<Playlist | null>('playlist', { id }),
   createPlaylist: (name: string, tracks: Track[] = []) => invoke<number>('create_playlist', { name, tracks }),
@@ -148,6 +173,15 @@ export function onAccount(cb: (p: Profile | null) => void, onError: (msg: string
     listen<Profile | null>('hum://account', (e) => cb(e.payload)),
     listen<string>('hum://account-error', (e) => onError(e.payload)),
   ])
+}
+
+export interface DiscordStatus {
+  state: 'connected' | 'disconnected' | 'disabled' | 'needs_id' | 'error'
+  message: string
+}
+
+export function onDiscordStatus(cb: (s: DiscordStatus) => void): Promise<UnlistenFn> {
+  return listen<DiscordStatus>('hum://discord-status', (e) => cb(e.payload))
 }
 
 export function onUpdate(cb: (u: Update) => void): Promise<UnlistenFn> {

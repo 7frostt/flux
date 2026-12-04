@@ -17,14 +17,10 @@
   }: {
     track: Track
     onplay: () => void
-    /** Replaces the artist line. */
     detail?: string
-    /** Shown after the (linked) artist names, e.g. ", 2 days ago". */
     suffix?: string
-    /** Show this track number instead of the cover (album pages). */
     number?: number
     showDuration?: boolean
-    /** Extra buttons shown on hover, after "Add to playlist" (e.g. Remove). */
     actions?: Snippet
   } = $props()
 
@@ -41,13 +37,12 @@
   onmouseleave={hoverCancel}
   oncontextmenu={(e) => openAddMenu([track], e)}
 >
-  <!-- The play button stretches over the whole row (see .main::after); artist links sit above it. -->
   {#if number != null}
     <span class="num">{#if playing}<Playing />{:else}<span aria-hidden="true">{number}</span>{/if}</span>
   {:else}
     <span class="artwrap">
       {#if track.thumb}
-        <img class="cover art" src={img(track.thumb)} alt="" loading="lazy" width="44" height="44" />
+        <img class="cover art" src={img(track.thumb)} alt="" loading="lazy" width="40" height="40" />
       {:else}
         <div class="cover art"></div>
       {/if}
@@ -55,15 +50,23 @@
     </span>
   {/if}
   <span class="text">
-    <button class="main title ellipsis" onclick={onplay} aria-label={`Play ${track.title} by ${artistLine(track)}`}>{track.title}</button>
-    {#if detail !== ''}<span class="sub ellipsis">{#if detail != null}{detail}{:else if layout.phone}{artistLine(track)}{suffix ?? ''}{:else}<ArtistLinks artists={artistLinks(track)} />{suffix ?? ''}{/if}</span>{/if}
+    <button class="main title ellipsis" onclick={onplay} aria-label={`Play ${track.title} by ${artistLine(track)}`}>
+      {track.title}
+    </button>
+    {#if detail !== ''}
+      <span class="sub ellipsis">
+        {#if detail != null}{detail}{:else if layout.phone}{artistLine(track)}{suffix ?? ''}{:else}<ArtistLinks artists={artistLinks(track)} />{suffix ?? ''}{/if}
+      </span>
+    {/if}
   </span>
   <span class="tools">
-    <!-- Phone: ⋮ for the song's menu (also on a long press); its artist links live there, not
-         in the row, where they were easy to hit when you meant to play. -->
-    <button class="tool" aria-label={layout.phone ? `More for ${track.title}` : `Add ${track.title} to a playlist`}
-      title={layout.phone ? 'More' : 'Add to playlist'} onclick={(e) => openAddMenu([track], e)}>
-      <Icon name={layout.phone ? 'more' : 'plus'} size={18} />
+    <button
+      class="tool"
+      aria-label={layout.phone ? `More for ${track.title}` : `Add ${track.title} to a playlist`}
+      title={layout.phone ? 'More' : 'Add to playlist'}
+      onclick={(e) => openAddMenu([track], e)}
+    >
+      <Icon name={layout.phone ? 'more' : 'plus'} size={16} />
     </button>
     {@render actions?.()}
   </span>
@@ -76,17 +79,27 @@
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 6px 16px 6px 8px;
-    border-radius: var(--r-md);
-    min-height: 56px;
-    /* Off-screen rows in long lists (liked songs, history) skip layout and paint. */
+    padding: 6px 12px 6px 8px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    min-height: 52px;
     content-visibility: auto;
-    contain-intrinsic-size: auto 56px;
+    contain-intrinsic-size: auto 52px;
+    transition:
+      background-color 0.14s var(--ease-out),
+      border-color 0.14s var(--ease-out);
   }
+
   .row:hover,
   .row:focus-within {
-    background: var(--raised);
+    background: var(--bg-elevated);
   }
+
+  .row.playing {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
   .main {
     display: block;
     max-width: 100%;
@@ -95,107 +108,129 @@
     font: inherit;
     color: inherit;
   }
+
   .main::after {
     content: '';
     position: absolute;
     inset: 0;
-    border-radius: var(--r-md);
+    border-radius: 8px;
   }
+
   .main:focus-visible {
     outline: none;
   }
+
   .main:focus-visible::after {
-    outline: 2px solid var(--accent, var(--accent-default));
+    outline: 2px solid var(--accent);
     outline-offset: -2px;
   }
+
   .artwrap {
     position: relative;
     flex: none;
   }
+
   .eqover {
     position: absolute;
     inset: 0;
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: var(--r-sm);
-    background: rgb(0 0 0 / 0.55);
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.58);
   }
-  /* On the dark scrim the bars read best in white, whatever the accent. */
+
   .eqover :global(.eq) {
-    color: #fff;
+    color: var(--accent);
   }
+
   .num {
-    width: 44px;
+    width: 36px;
     flex: none;
     display: flex;
     justify-content: center;
-    color: var(--muted);
+    color: var(--text-muted);
+    font-size: 13px;
     font-variant-numeric: tabular-nums;
   }
+
   .playing .num {
-    color: var(--accent, var(--accent-default));
+    color: var(--accent);
     font-weight: 700;
   }
+
   .art {
-    width: 44px;
-    height: 44px;
-    border-radius: var(--r-sm);
+    width: 40px;
+    height: 40px;
+    border-radius: 6px;
     flex: none;
+    border: 1px solid var(--border-subtle);
   }
+
   .text {
     display: flex;
     flex-direction: column;
+    gap: 1px;
     min-width: 0;
     flex: 1;
   }
+
   .title {
     font-weight: 600;
+    font-size: 13.5px;
   }
+
   .playing .title {
-    color: var(--accent, var(--accent-default));
+    color: var(--accent);
   }
+
   .sub,
   .dur {
-    color: var(--muted);
-    font-size: 13px;
+    color: var(--text-muted);
+    font-size: 12.5px;
   }
+
   .dur {
     font-variant-numeric: tabular-nums;
     min-width: 36px;
     text-align: right;
   }
+
   .tools {
     display: flex;
     opacity: 0;
     position: relative;
     z-index: 1;
+    transition: opacity 0.14s var(--ease-out);
   }
+
   .row:hover .tools,
   .row:focus-within .tools {
     opacity: 1;
   }
+
   .tools :global(.tool) {
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--muted);
+    color: var(--text-muted);
   }
+
   .tools :global(.tool:hover) {
-    color: var(--text);
-    background: var(--raised-2);
+    color: var(--text-primary);
+    background: var(--bg-surface);
   }
-  /* Touch screens have no hover: keep the row's tools in reach. */
-  /* Phone: covers and durations line up with the page's 16px gutter, not 8px inside it. */
+
   @media (max-width: 640px) {
     .row {
       padding: 6px 8px;
       margin: 0 -8px;
     }
   }
+
   @media (hover: none) {
     .tools {
       opacity: 1;

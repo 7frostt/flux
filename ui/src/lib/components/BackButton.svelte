@@ -3,10 +3,12 @@
   import Icon from './Icon.svelte'
 </script>
 
-<!-- Zero-height and sticky, so the button stays in view while the page scrolls under it. -->
+<!-- Mobile-only sticky back button (desktop uses TopBar's floating back pill). -->
 <div class="bar">
   {#if ui.history.length}
-    <button class="back" aria-label="Back" title="Back (Alt+Left)" onclick={back}><Icon name="back" size={22} /></button>
+    <button class="back" aria-label="Back" title="Back (Alt+Left)" onclick={back}>
+      <Icon name="back" size={22} />
+    </button>
   {/if}
 </div>
 
@@ -20,28 +22,25 @@
   }
   .back {
     position: absolute;
-    top: 16px;
+    top: -10px;
     left: 0;
-    box-shadow: 0 2px 10px rgb(0 0 0 / 0.25);
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
+    width: 40px;
+    height: 40px;
+    border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: var(--raised);
-    color: var(--text);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
     flex: none;
   }
-  /* Phone: 6px under the status bar. A sticky offset counts from inside the page's padding,
-     which already holds the status bar, so the bar keeps top: 0; an offset of the status bar's
-     height here counted it twice and left the button ~50px low. */
-  @media (max-width: 640px) {
-    .back {
-      top: -10px;
-    }
-  }
   .back:hover {
-    background: var(--raised-2);
+    background: var(--bg-elevated);
+  }
+  @media (min-width: 641px) {
+    .bar {
+      display: none;
+    }
   }
 </style>

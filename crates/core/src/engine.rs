@@ -55,6 +55,7 @@ pub enum Update {
     Position { secs: f64 },
     Duration { secs: f64 },
     Paused { paused: bool },
+    Buffering { buffering: bool },
     /// Click to first audio, in ms. The number the whole app is judged by.
     Timing { video_id: String, ms: u64, cached: bool },
     /// `message` says what broke in plain words; `details` is a report to copy into a bug
@@ -1149,6 +1150,43 @@ impl Engine {
         self.play_index(index).await
     }
 
+    /// Insert `track` immediately after the currently playing song (or play now if queue is empty).
+    pub async fn play_next(&self, track: Track) -> Result<()> {
+        let empty = self.0.state.lock().unwrap().queue.is_empty();
+        if empty {
+            return self.play(vec![track], 0).await;
+        }
+        let snapshot = {
+            let mut st = self.0.state.lock().unwrap();
+            let pos = (st.index + 1).min(st.queue.len());
+            st.queue.insert(pos, track);
+            st.next_loaded = None;
+            (st.queue.clone(), st.index)
+        };
+        self.emit(Update::Queue { tracks: snapshot.0, index: snapshot.1 });
+        self.after_track_change();
+        Ok(())
+    }
+
+    /// Append `track` to the end of the queue (or play now if queue is empty).
+    pub async fn add_to_queue(&self, track: Track) -> Result<()> {
+        let empty = self.0.state.lock().unwrap().queue.is_empty();
+        if empty {
+            return self.play(vec![track], 0).await;
+        }
+        let (snapshot, was_end) = {
+            let mut st = self.0.state.lock().unwrap();
+            let was_end = st.index + 1 == st.queue.len();
+            st.queue.push(track);
+            ((st.queue.clone(), st.index), was_end)
+        };
+        self.emit(Update::Queue { tracks: snapshot.0, index: snapshot.1 });
+        if was_end {
+            self.after_track_change();
+        }
+        Ok(())
+    }
+
     pub fn set_paused(&self, paused: bool) {
         if !paused && self.resume() {
             return;
@@ -1191,6 +1229,10 @@ impl Engine {
         self.0.player.send(Command::Volume(v));
     }
 
+    pub fn set_audio_fx(&self, speed: f64, pitch_correction: bool, af: String) {
+        self.0.player.send(Command::AudioFx { speed, pitch_correction, af });
+    }
+
     pub fn queue(&self) -> (Vec<Track>, usize) {
         let st = self.0.state.lock().unwrap();
         (st.queue.clone(), st.index)
@@ -1219,6 +1261,9 @@ impl Engine {
                 PlayerEvent::Paused(paused) => {
                     self.0.paused.store(paused, Ordering::Relaxed);
                     self.emit(Update::Paused { paused });
+                }
+                PlayerEvent::Buffering(buffering) => {
+                    self.emit(Update::Buffering { buffering });
                 }
                 PlayerEvent::Stalled => self.on_stall().await,
                 PlayerEvent::Downloaded { bytes, rate } => {

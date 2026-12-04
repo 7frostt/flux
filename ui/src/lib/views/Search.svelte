@@ -1,8 +1,25 @@
 <script lang="ts">
   import { api, artistLinks, img, type SearchResults, type Track } from '../api'
   import {
-    forgetPick, openAlbum, openArtist, playAlbum, playArtistRadio, playArtistTop, playRadio,
-    capSet, recentKey, rememberPick, searchCache, searches, searchFocus, ui, hoverPrefetch, hoverCancel, prefetchOnHover, type Recent,
+    forgetPick,
+    openAlbum,
+    openArtist,
+    playAlbum,
+    playArtistRadio,
+    playArtistTop,
+    playRadio,
+    capSet,
+    recentKey,
+    rememberPick,
+    searchCache,
+    searches,
+    searchFocus,
+    searchSubmit,
+    ui,
+    hoverPrefetch,
+    hoverCancel,
+    prefetchOnHover,
+    type Recent,
   } from '../state.svelte'
   import ArtistLinks from '../components/ArtistLinks.svelte'
   import Icon from '../components/Icon.svelte'
@@ -14,9 +31,8 @@
   let error = $state<string | null>(null)
   let lastQuery = ''
   let timer: ReturnType<typeof setTimeout> | undefined
-  let input: HTMLInputElement
+  let input: HTMLInputElement | undefined = $state()
   let page: HTMLDivElement
-
 
   async function run(q: string) {
     q = q.trim()
@@ -25,6 +41,7 @@
     error = null
     if (searchCache.has(q)) {
       results = searchCache.get(q)!
+      searching = false
       return
     }
     searching = true
@@ -32,33 +49,48 @@
       const r = await api.search(q)
       capSet(searchCache, q, r, 30)
       if (q === lastQuery) results = r
-    } catch (e) {
+    } catch {
       if (q === lastQuery) error = 'Search failed. Check your connection and try again.'
     } finally {
       if (q === lastQuery) searching = false
     }
   }
 
-  function onInput() {
-    clearTimeout(timer)
-    timer = setTimeout(() => run(ui.query), 300)
-  }
-
+  // React to global TopBar or mobile Search input changes with debounce
   $effect(() => {
-    input?.focus()
-    if (ui.query) run(ui.query)
+    const q = ui.query
+    const trimmed = q.trim()
+    clearTimeout(timer)
+    if (!trimmed) {
+      lastQuery = ''
+      error = null
+      searching = false
+      results = { top: null, songs: [] }
+      return
+    }
+    if (searchCache.has(trimmed)) {
+      run(trimmed)
+      return
+    }
+    searching = true
+    timer = setTimeout(() => run(trimmed), 280)
+    return () => clearTimeout(timer)
   })
 
-  // Recent searches as they were when the list came into view: playing one from it doesn't
-  // move it to the top under your finger (it's first next time). Removing one shows at once.
+  // Immediate trigger when pressing Enter in TopBar
+  $effect(() => {
+    if (!searchSubmit.n) return
+    const q = untrack(() => ui.query.trim())
+    clearTimeout(timer)
+    if (q) run(q)
+  })
+
   let recents = $state(untrack(() => searches.list))
   $effect(() => {
     if (!ui.query) recents = untrack(() => searches.list)
   })
   const shownRecents = $derived(recents.filter((r) => searches.list.some((x) => recentKey(x) === recentKey(r))))
 
-  // Search tapped again while open: back to the top with the field focused and its text
-  // selected, so typing replaces the last query.
   $effect(() => {
     if (!searchFocus.n) return
     untrack(() => {
@@ -69,21 +101,17 @@
     })
   })
 
-
   function clear() {
     ui.query = ''
     results = { top: null, songs: [] }
     lastQuery = ''
-    input.focus()
+    input?.focus()
   }
 
-  // YouTube Music's top result when it's an artist or album; otherwise the first song.
   const top = $derived(results.top)
   const topSong = $derived(top ? null : (results.songs[0] ?? null))
   const listed = $derived(top ? results.songs : results.songs.slice(1))
 
-  // A song from search plays and then keeps going with songs like it. The other results only
-  // share a word with the query, so they'd make a nonsense queue ("beta" → an unrelated song).
   function playSong(t: Track) {
     rememberPick({ kind: 'song', track: t })
     playRadio(t)
@@ -102,14 +130,14 @@
 </script>
 
 <div class="page scroll" bind:this={page}>
-  <div class="field">
-    <Icon name="search" />
+  <!-- Mobile search field (desktop uses the floating TopBar pill) -->
+  <div class="field mobile-only">
+    <Icon name="search" size={18} />
     <label for="q" class="sr">Search songs and artists</label>
     <input
       id="q"
       bind:this={input}
       bind:value={ui.query}
-      oninput={onInput}
       onkeydown={(e) => e.key === 'Enter' && (clearTimeout(timer), run(ui.query))}
       placeholder="Songs, artists, albums"
       autocomplete="off"
@@ -124,7 +152,7 @@
 
   {#if error}
     <p class="muted">{error}</p>
-  {:else if !ui.query}
+  {:else if !ui.query.trim()}
     {#if shownRecents.length}
       <section class="recents">
         <div class="rhead">
@@ -149,9 +177,37 @@
           {/each}
         </div>
       </section>
+    {:else}
+      <section class="empty-search">
+        <h1>Search YouTube Music</h1>
+        <p class="muted">Find songs, artists, albums, or start endless radio from any track.</p>
+      </section>
     {/if}
   {:else if searching && !results.songs.length && !top}
-    <p class="muted">Searching…</p>
+    <div class="grid" aria-busy="true">
+      <section class="topcol">
+        <h2>Top result</h2>
+        <div class="top sk-card">
+          <span class="skeleton topart"></span>
+          <span class="skeleton sk-title"></span>
+          <span class="skeleton sk-sub"></span>
+        </div>
+      </section>
+      <section class="songs">
+        <h2>Songs</h2>
+        <div class="list">
+          {#each Array(6) as _, idx (idx)}
+            <div class="sk-row">
+              <span class="skeleton sk-thumb"></span>
+              <span class="sk-lines">
+                <span class="skeleton sk-t"></span>
+                <span class="skeleton sk-s"></span>
+              </span>
+            </div>
+          {/each}
+        </div>
+      </section>
+    </div>
   {:else if top || topSong}
     <div class="grid">
       <section class="topcol">
@@ -215,175 +271,231 @@
 <style>
   .page {
     height: 100%;
-    padding: 24px 32px 40px;
+    padding: 20px 24px 36px;
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: 20px;
   }
+
+  .mobile-only {
+    display: none;
+  }
+
+  @media (max-width: 640px) {
+    .mobile-only {
+      display: flex;
+    }
+  }
+
   .sr {
     position: absolute;
     left: -9999px;
   }
+
   .field {
-    display: flex;
     align-items: center;
     gap: 10px;
-    height: 48px;
-    padding: 0 18px;
-    border-radius: var(--r-lg);
-    background: var(--surface);
-    /* Quiet until focused: a permanent accent border reads as a stuck focus ring. */
-    border: 2px solid var(--line);
-    color: var(--muted);
+    height: 44px;
+    padding: 0 14px;
+    border-radius: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-muted);
     max-width: 720px;
     flex: none;
   }
+
   .field:focus-within {
-    border-color: var(--accent, var(--accent-default));
+    border-color: var(--accent);
   }
+
   .field input {
     flex: 1;
     border: 0;
     outline: none;
     background: transparent;
-    font-size: 16px;
-    color: var(--text);
+    font-size: 15px;
+    color: var(--text-primary);
     user-select: text;
-    /* Plus Jakarta Sans has a tall ascent, so centered text sits ~2px low next to the icon.
-       Uneven padding lifts it by 1.5px, centering it between its cap height and x-height. */
-    padding: 0 0 3px;
   }
+
   .clear {
-    width: 32px;
-    height: 32px;
-    border-radius: 50%;
-    background: var(--raised);
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    background: var(--bg-elevated);
     display: flex;
     align-items: center;
     justify-content: center;
   }
+
+  .empty-search h1 {
+    font-size: 20px;
+    font-weight: 700;
+    margin-bottom: 6px;
+  }
+
+  .empty-search p {
+    margin: 0;
+  }
+
   .grid {
     display: flex;
     flex-wrap: wrap;
-    gap: 32px;
+    gap: 28px;
   }
+
   h2 {
-    font-size: 18px;
+    font-size: 15px;
     font-weight: 700;
-    margin-bottom: 12px;
+    margin-bottom: 10px;
   }
+
   .topcol {
-    flex: 1 1 320px;
-    max-width: 420px;
+    flex: 1 1 300px;
+    max-width: 400px;
   }
+
   .top {
     display: flex;
     flex-direction: column;
     gap: 16px;
-    padding: 24px;
-    border-radius: var(--r-lg);
-    background: var(--surface);
+    padding: 20px;
+    border-radius: 12px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
   }
+
   .topart {
-    width: 140px;
-    height: 140px;
-    border-radius: var(--r-md);
+    width: 128px;
+    height: 128px;
+    border-radius: 8px;
+    border: 1px solid var(--border-subtle);
   }
+
   .topart.round {
     border-radius: 50%;
   }
+
   .titles {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
   }
+
   .toptitle {
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 700;
     line-height: 1.15;
   }
+
   .toptitle.open {
     padding: 0;
     text-align: left;
     color: inherit;
   }
-  /* Hover only where there's a pointer: after a tap a touchscreen keeps :hover, which left
-     the underline stuck. */
+
   @media (hover: hover) {
     .toptitle.open:hover {
       text-decoration: underline;
     }
   }
+
   .toptitle.open:focus-visible {
     text-decoration: underline;
   }
+
   .meta {
-    font-size: 15px;
+    font-size: 13.5px;
   }
+
   .dot {
     margin: 0 6px;
   }
+
   .actions {
     display: flex;
     gap: 8px;
     flex-wrap: wrap;
   }
+
   .primary,
   .secondary {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 44px;
-    padding: 0 20px;
-    border-radius: 999px;
-    font-weight: 700;
+    gap: 7px;
+    height: 38px;
+    padding: 0 16px;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 13.5px;
+    transition: opacity 0.14s var(--ease-out), background-color 0.14s var(--ease-out);
   }
+
   .primary {
-    background: var(--accent, var(--accent-default));
+    background: var(--accent);
     color: var(--on-accent);
   }
-  /* One filled button per screen (Play); the rest stay quiet until hovered. */
+
+  .primary:hover {
+    opacity: 0.92;
+  }
+
   .secondary {
-    background: transparent;
-    color: var(--muted);
-    padding: 0 14px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
   }
+
   .secondary:hover:not(:disabled) {
-    color: var(--text);
-    background: var(--raised);
+    border-color: var(--border-strong);
   }
+
   .rhead {
     display: flex;
     align-items: center;
     justify-content: space-between;
     max-width: 720px;
+    margin-bottom: 8px;
   }
+
   .rhead h2 {
     margin: 0;
   }
+
   .link {
-    color: var(--muted);
+    color: var(--text-muted);
     font-weight: 600;
-    min-height: 44px;
+    font-size: 12.5px;
+    min-height: 32px;
+    padding: 0 10px;
+    border-radius: 6px;
   }
+
   .link:hover {
-    color: var(--text);
+    color: var(--text-primary);
+    background: var(--bg-elevated);
   }
+
   .rlist {
     display: flex;
     flex-direction: column;
+    gap: 2px;
     max-width: 720px;
   }
+
   .rrow {
     display: flex;
     align-items: center;
-    border-radius: var(--r-md);
-    padding-right: 8px;
+    border-radius: 8px;
+    padding-right: 6px;
   }
+
   .rrow:hover,
   .rrow:focus-within {
-    background: var(--raised);
+    background: var(--bg-surface);
   }
+
   .ropen {
     flex: 1;
     min-width: 0;
@@ -392,69 +504,128 @@
     gap: 12px;
     padding: 6px 8px;
     text-align: left;
-    border-radius: var(--r-md);
+    border-radius: 8px;
   }
+
   .rart {
-    width: 48px;
-    height: 48px;
-    border-radius: var(--r-sm);
+    width: 44px;
+    height: 44px;
+    border-radius: 6px;
     flex: none;
+    border: 1px solid var(--border-subtle);
   }
+
   .rart.round {
     border-radius: 50%;
   }
+
   .rtext {
     display: flex;
     flex-direction: column;
     min-width: 0;
   }
+
   .rt {
     font-weight: 600;
   }
+
   .rs {
-    color: var(--muted);
-    font-size: 13px;
+    color: var(--text-muted);
+    font-size: 12.5px;
   }
+
   .x {
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
     display: flex;
     align-items: center;
     justify-content: center;
-    color: var(--muted);
+    color: var(--text-muted);
     opacity: 0;
   }
+
   .rrow:hover .x,
   .x:focus-visible {
     opacity: 1;
   }
+
   .x:hover {
-    color: var(--text);
-    background: var(--raised-2);
+    color: var(--text-primary);
+    background: var(--bg-elevated);
   }
+
   .inline-link {
     display: inline;
     padding: 0;
     font: inherit;
     color: inherit;
   }
-  /* Hover only where there's a pointer: after a tap a touchscreen keeps :hover, which left
-     the underline stuck. */
+
   @media (hover: hover) {
     .inline-link:hover {
       text-decoration: underline;
     }
   }
+
   .inline-link:focus-visible {
     text-decoration: underline;
   }
+
   .songs {
     flex: 999 1 420px;
     min-width: 0;
   }
+
   .list {
     display: flex;
     flex-direction: column;
+    gap: 2px;
+  }
+
+  .sk-title {
+    width: 72%;
+    height: 24px;
+    border-radius: 6px;
+  }
+
+  .sk-sub {
+    width: 48%;
+    height: 15px;
+    border-radius: 5px;
+  }
+
+  .sk-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 6px 8px;
+    min-height: 52px;
+  }
+
+  .sk-thumb {
+    width: 40px;
+    height: 40px;
+    border-radius: 6px;
+    flex: none;
+  }
+
+  .sk-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+  }
+
+  .sk-t {
+    width: 58%;
+    height: 12px;
+    border-radius: 4px;
+  }
+
+  .sk-s {
+    width: 36%;
+    height: 10px;
+    border-radius: 4px;
   }
 </style>

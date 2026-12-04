@@ -19,6 +19,8 @@ pub enum Command {
     Seek(f64),
     /// 0-100.
     Volume(f64),
+    /// Live audio FX: playback speed (0.5..=2.0), pitch correction, and mpv `af` filter chain.
+    AudioFx { speed: f64, pitch_correction: bool, af: String },
     Stop,
     /// Report the network (`PlayerEvent::Network`); only Android's player knows it.
     QueryNetwork,
@@ -33,6 +35,8 @@ pub enum PlayerEvent {
     Position(f64),
     Duration(f64),
     Paused(bool),
+    /// True while mpv is stalled/buffering (`paused-for-cache` or `core-idle` while unpaused).
+    Buffering(bool),
     /// Playback stopped to wait for the network, partway through a track.
     Stalled,
     /// Bytes downloaded since the last report, and the download speed right now in bytes per

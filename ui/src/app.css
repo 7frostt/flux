@@ -1,45 +1,47 @@
 @import '@fontsource-variable/plus-jakarta-sans';
 
 :root {
-  /* Three corner sizes: thumbnails and small controls, rows and covers, cards and panels. */
   --r-sm: 6px;
   --r-md: 10px;
-  --r-lg: 16px;
-}
-:root,
-:root[data-theme='dark'] {
-  --bg: #121214;
-  --surface: #1b1b1f;
-  --raised: #1f1f24;
-  --raised-2: #2a2a31;
-  --line: #2e2e35;
-  --text: #f2f2f3;
-  --muted: #a1a1aa;
-  --bar: #0c0c0e;
-  /* No color of our own: until a cover tints the app, the accent is the text color. */
-  --accent-default: #ededef;
-  --on-accent: #121214;
-  --np-bg-default: #2a1610;
-  --np-bg-2-default: #160b08;
-  --np-text: #fbf2ee;
-  --np-muted: rgba(251, 242, 238, 0.68);
+  --r-lg: 12px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Default Obsidian Matte Charcoal tokens (overridden dynamically by themes.ts) */
+  --bg-app: #0e0e11;
+  --bg-surface: #16161a;
+  --bg-elevated: #1e1e24;
+  --border-subtle: rgba(255, 255, 255, 0.06);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --text-primary: #f4f4f6;
+  --text-muted: #92929e;
+  --accent: #ff3b5c;
+  --accent-soft: rgba(255, 59, 92, 0.14);
+  --on-accent: #ffffff;
+
+  /* Compatibility aliases consumed across existing views */
+  --bg: var(--bg-app);
+  --surface: var(--bg-surface);
+  --raised: var(--bg-elevated);
+  --raised-2: color-mix(in srgb, var(--bg-elevated) 75%, var(--text-primary) 10%);
+  --line: var(--border-subtle);
+  --text: var(--text-primary);
+  --muted: var(--text-muted);
+  --bar: var(--bg-surface);
+  --accent-default: var(--accent);
+
+  /* Now Playing fallback tones */
+  --np-bg-default: #1c1922;
+  --np-bg-2-default: #0d0d10;
+  --np-text: #f4f4f6;
+  --np-muted: rgba(244, 244, 246, 0.65);
   color-scheme: dark;
 }
+
 :root[data-theme='light'] {
-  --bg: #f6f5f2;
-  --surface: #ffffff;
-  --raised: #ecebe6;
-  --raised-2: #e2e1db;
-  --line: #dcdbd5;
-  --text: #17171a;
-  --muted: #5f5f68;
-  --bar: #ffffff;
-  --accent-default: #1d1d21;
-  --on-accent: #ffffff;
-  --np-bg-default: #e9e4dc;
-  --np-bg-2-default: #ddd6cb;
-  --np-text: #17171a;
-  --np-muted: rgba(23, 23, 26, 0.66);
+  --np-bg-default: #e6e8ee;
+  --np-bg-2-default: #f5f6f8;
+  --np-text: #111827;
+  --np-muted: rgba(17, 24, 39, 0.65);
   color-scheme: light;
 }
 
@@ -48,23 +50,31 @@
 *::after {
   box-sizing: border-box;
 }
+
 html,
 body,
 #app {
   height: 100%;
   margin: 0;
 }
-/* An app, not a page: no text selection on press-and-hold, no callout, no tap flash (Android
-   paints a blue box on every tapped button and selects the word under a long press). Fields
-   stay selectable. */
+
 html {
   -webkit-tap-highlight-color: transparent;
 }
+
 body {
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: 'Plus Jakarta Sans Variable', system-ui, -apple-system, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
 }
+
 input,
 textarea,
 [contenteditable] {
@@ -72,104 +82,170 @@ textarea,
   -webkit-user-select: text;
 }
 
-body {
-  background: var(--bg);
-  color: var(--text);
-  font-family: 'Plus Jakarta Sans Variable', system-ui, sans-serif;
-  font-size: 14px;
-  -webkit-font-smoothing: antialiased;
-  overflow: hidden;
-  user-select: none;
+button,
+a[href],
+summary,
+select,
+label[for],
+label:has(input),
+[role='button'],
+[role='tab'],
+[role='switch'] {
+  cursor: pointer;
 }
+
+button:disabled,
+input:disabled,
+select:disabled {
+  cursor: not-allowed;
+}
+
 button {
   font: inherit;
   color: inherit;
-  cursor: pointer;
   background: none;
   border: 0;
   padding: 0;
 }
+
 input {
   font: inherit;
   color: inherit;
 }
+
 a {
   color: inherit;
   text-decoration: none;
 }
+
 :focus-visible {
-  outline: 2px solid var(--accent, var(--accent-default));
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: var(--r-sm);
 }
+
 h1,
 h2,
 h3 {
   margin: 0;
   letter-spacing: -0.02em;
 }
+
 .muted {
-  color: var(--muted);
+  color: var(--text-muted);
 }
+
 .ellipsis {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
 .cover {
-  background: var(--raised);
+  background: var(--bg-elevated);
   object-fit: cover;
   display: block;
 }
+
 .icon-btn {
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  color: var(--muted);
+  border-radius: 8px;
+  color: var(--text-muted);
+  transition:
+    color 0.15s var(--ease-out),
+    background-color 0.15s var(--ease-out),
+    transform 0.12s var(--ease-out);
 }
-.icon-btn:hover {
-  color: var(--text);
+
+.icon-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-elevated);
 }
+
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
 .icon-btn.on {
-  color: var(--accent, var(--accent-default));
+  color: var(--accent);
 }
+
+/* Slim matte scrollbars */
 .scroll {
   overflow-y: auto;
   scrollbar-width: thin;
-  scrollbar-color: var(--raised-2) transparent;
+  scrollbar-color: var(--border-strong) transparent;
 }
 
-/* Center single-line labels on their capital letters, not the font's line box. Plus Jakarta
-   Sans has more room above its glyphs than below, which left labels ~1.5 px low in buttons. */
+.scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+.scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
 .trim {
   text-box: trim-both cap alphabetic;
 }
 
-/* Phone: pages use the full width with the usual 16px gutter. Each view sets its own desktop
-   padding; this one rule overrides them all. */
+/* Subtle matte skeleton shimmer */
+.skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--bg-elevated) 25%,
+    color-mix(in srgb, var(--bg-elevated) 70%, var(--text-primary) 8%) 50%,
+    var(--bg-elevated) 75%
+  );
+  background-size: 200% 100%;
+  animation: flux-shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes flux-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
 @media (max-width: 640px) {
   main .page {
     padding: calc(16px + env(safe-area-inset-top)) 16px 24px !important;
   }
 }
 
-/* On/off settings: a switch, not a checkbox. The track takes the accent when on. */
+/* Matte editorial toggle switch */
 input.switch {
   appearance: none;
   -webkit-appearance: none;
   flex: none;
   position: relative;
-  width: 36px;
-  height: 20px;
+  width: 38px;
+  height: 22px;
   margin: 0;
-  border-radius: 10px;
-  background: color-mix(in srgb, currentColor 28%, transparent);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
   cursor: pointer;
-  transition: background 0.15s;
+  transition: background-color 0.16s var(--ease-out), border-color 0.16s var(--ease-out);
 }
+
 input.switch::after {
   content: '';
   position: absolute;
@@ -178,18 +254,27 @@ input.switch::after {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.3);
-  transition: transform 0.15s;
+  background: var(--text-muted);
+  transition: transform 0.16s var(--ease-out), background-color 0.16s var(--ease-out);
 }
+
 input.switch:checked {
-  background: var(--accent, var(--accent-default));
+  background: var(--accent);
+  border-color: var(--accent);
 }
+
 input.switch:checked::after {
   transform: translateX(16px);
   background: var(--on-accent);
 }
+
 input.switch:focus-visible {
-  outline: 2px solid var(--accent, var(--accent-default));
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
 }

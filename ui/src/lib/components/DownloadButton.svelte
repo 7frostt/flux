@@ -25,28 +25,33 @@
   .dl {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 44px;
+    gap: 7px;
+    height: 38px;
     padding: 0 14px;
-    border-radius: 999px;
-    font-weight: 700;
-    color: var(--muted);
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 13.5px;
+    color: var(--text-muted);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    transition: background-color 0.14s var(--ease-out), color 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
   }
   .dl.compact {
-    width: 44px;
+    width: 38px;
     padding: 0;
     justify-content: center;
   }
-  /* Only with a real pointer: on a touchscreen :hover sticks after the tap, which left the
-     button lit after a download was removed. */
   @media (hover: hover) {
     .dl:hover {
-      color: var(--text);
-      background: var(--raised);
+      color: var(--text-primary);
+      background: var(--bg-elevated);
+      border-color: var(--border-strong);
     }
   }
   .dl.on {
-    color: var(--accent, var(--accent-default));
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    background: var(--accent-soft);
   }
   .spin {
     width: 14px;

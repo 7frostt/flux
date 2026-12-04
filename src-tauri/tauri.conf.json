@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "hum",
+  "productName": "Flux",
   "version": "0.1.0",
   "identifier": "com.melihgurlek.hum",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "hum",
+        "title": "Flux",
         "width": 1280,
         "height": 800,
         "minWidth": 720,

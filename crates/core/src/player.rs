@@ -59,6 +59,8 @@ fn init_mpv() -> Result<Mpv> {
         init.set_option("vid", "no")?;
         init.set_option("video", "no")?;
         init.set_option("audio-display", "no")?;
+        // Tight 100ms audio output buffer so WASAPI latency stays low and time-pos tracks speakers closely.
+        init.set_option("audio-buffer", 0.1f64)?;
         init.set_option("gapless-audio", "weak")?;
         init.set_option("prefetch-playlist", "yes")?;
         init.set_option("cache", "yes")?;
@@ -141,18 +143,25 @@ fn run(
     let _ = ev.observe_property("playlist-pos", Format::Int64, 4);
     let _ = ev.observe_property("idle-active", Format::Flag, 5);
     let _ = ev.observe_property("paused-for-cache", Format::Flag, 6);
+    let _ = ev.observe_property("core-idle", Format::Flag, 7);
     let _ = ready.send(Ok(mpv.clone()));
 
     // Video ids in mpv playlist order. `playlist-clear` keeps only the current entry.
     let mut ids: Vec<String> = Vec::new();
     let mut current: Option<String> = None;
     let mut last_pos_sent = -1.0f64;
+    let mut last_pos_at = std::time::Instant::now();
     // Data used: mpv's `cache-speed` (bytes per second arriving now), summed once a second.
     let mut speed_at = std::time::Instant::now();
     let mut downloaded = 0f64;
     // Whether audio is moving, so the loop knows to wake each second for the data counter.
     let mut paused = false;
     let mut idle = true;
+    let mut paused_for_cache = false;
+    let mut core_idle = true;
+    let mut buffering_sent = false;
+    // Gate out stale time-pos events from the outgoing track between loadfile and StartFile.
+    let mut switching = false;
     // Song-cache recordings by video id: path, expected size, and whether it's still whole.
     let mut recordings: HashMap<String, Recording> = HashMap::new();
     let mut local: HashSet<String> = HashSet::new();
@@ -167,6 +176,8 @@ fn run(
                             track(&s, None, &mut recordings, &mut local);
                             ids = vec![s.video_id.clone()];
                             current = Some(s.video_id.clone());
+                            switching = true;
+                            last_pos_sent = -1.0;
                             let _ = mpv.set_property("pause", false);
                             load(&mpv, &s, "replace", None)
                         }
@@ -174,6 +185,8 @@ fn run(
                             track(&s, Some(at), &mut recordings, &mut local);
                             ids = vec![s.video_id.clone()];
                             current = Some(s.video_id.clone());
+                            switching = true;
+                            last_pos_sent = -1.0;
                             load(&mpv, &s, "replace", Some(at))
                         }
                         Command::SetNext(s) => {
@@ -201,6 +214,7 @@ fn run(
                             if let Some(r) = current.as_ref().and_then(|id| recordings.get_mut(id)) {
                                 r.2 = false;
                             }
+                            last_pos_sent = -1.0;
                             mpv
                                 .command("seek", &[&format!("{secs}"), "absolute"])
                                 .map_err(|e| anyhow!("{e}"))
@@ -208,6 +222,13 @@ fn run(
                         Command::Volume(v) => mpv
                             .set_property("volume", v.clamp(0.0, 100.0))
                             .map_err(|e| anyhow!("{e}")),
+                        Command::AudioFx { speed, pitch_correction, af } => {
+                            let s = speed.clamp(0.5, 2.0);
+                            let r1 = mpv.set_property("audio-pitch-correction", pitch_correction);
+                            let r2 = mpv.set_property("speed", s);
+                            let r3 = mpv.set_property("af", af.as_str());
+                            r1.and(r2).and(r3).map_err(|e| anyhow!("{e}"))
+                        }
                         Command::QueryNetwork | Command::Artwork { .. } => Ok(()),
                         Command::Stop => {
                             ids.clear();
@@ -244,18 +265,32 @@ fn run(
             }
         }
 
-        // Then sleep until mpv has an event or a command arrives (`send` wakes us). While audio
-        // is moving, also wake once a second to sample the download speed.
-        let timeout = if idle || paused { -1.0 } else { 1.0 };
+        // Actively poll mpv's live ao_get_delay()-compensated time-pos every ~75ms while playing:
+        // in audio-only mode (vid=no) mpv does not fire PropertyChange on a steady frame clock.
+        if !idle && !paused && !paused_for_cache && !core_idle && !switching && last_pos_at.elapsed().as_millis() >= 75 {
+            if let Ok(t) = mpv.get_property::<f64>("time-pos") {
+                if t.is_finite() && t >= 0.0 && (last_pos_sent < 0.0 || (t - last_pos_sent).abs() >= 0.03) {
+                    last_pos_sent = t;
+                    last_pos_at = std::time::Instant::now();
+                    let _ = events.send(PlayerEvent::Position(t));
+                }
+            }
+        }
+
+        // Sleep until mpv has an event or a command arrives (`send` wakes us). While audio is
+        // playing, wake every 60ms so we can sample mpv's live speaker-accurate time-pos cleanly.
+        let timeout = if idle || paused { -1.0 } else { 0.06 };
         let Some(event) = ev.wait_event(timeout) else {
             continue;
         };
         match event {
             Ok(Event::PropertyChange { name, change, .. }) => match (name, change) {
-                ("time-pos", PropertyData::Double(t)) => {
-                    // Whole-second updates are plenty: the UI interpolates in between.
-                    if (t - last_pos_sent).abs() >= 1.0 || t < last_pos_sent {
-                        last_pos_sent = t.floor();
+                ("time-pos", PropertyData::Double(t)) if !switching => {
+                    let delta = (t - last_pos_sent).abs();
+                    let elapsed_ms = last_pos_at.elapsed().as_millis();
+                    if last_pos_sent < 0.0 || t < last_pos_sent || delta >= 0.08 || elapsed_ms >= 75 {
+                        last_pos_sent = t;
+                        last_pos_at = std::time::Instant::now();
                         let _ = events.send(PlayerEvent::Position(t));
                     }
                 }
@@ -265,13 +300,39 @@ fn run(
                 ("pause", PropertyData::Flag(p)) => {
                     paused = p;
                     let _ = events.send(PlayerEvent::Paused(p));
+                    let now_buf = paused_for_cache || (core_idle && !paused && !idle);
+                    if now_buf != buffering_sent {
+                        buffering_sent = now_buf;
+                        let _ = events.send(PlayerEvent::Buffering(now_buf));
+                    }
                 }
-                // A stall at the very start is just the first buffering, not a slow connection.
-                ("paused-for-cache", PropertyData::Flag(true)) if last_pos_sent >= 1.0 => {
-                    let _ = events.send(PlayerEvent::Stalled);
+                ("paused-for-cache", PropertyData::Flag(pfc)) => {
+                    paused_for_cache = pfc;
+                    // A stall at the very start is just the first buffering, not a slow connection.
+                    if pfc && last_pos_sent >= 1.0 {
+                        let _ = events.send(PlayerEvent::Stalled);
+                    }
+                    let now_buf = paused_for_cache || (core_idle && !paused && !idle);
+                    if now_buf != buffering_sent {
+                        buffering_sent = now_buf;
+                        let _ = events.send(PlayerEvent::Buffering(now_buf));
+                    }
+                }
+                ("core-idle", PropertyData::Flag(ci)) => {
+                    core_idle = ci;
+                    let now_buf = paused_for_cache || (core_idle && !paused && !idle);
+                    if now_buf != buffering_sent {
+                        buffering_sent = now_buf;
+                        let _ = events.send(PlayerEvent::Buffering(now_buf));
+                    }
                 }
                 ("idle-active", PropertyData::Flag(active)) => {
                     idle = active;
+                    let now_buf = paused_for_cache || (core_idle && !paused && !idle);
+                    if now_buf != buffering_sent {
+                        buffering_sent = now_buf;
+                        let _ = events.send(PlayerEvent::Buffering(now_buf));
+                    }
                     if active && !ids.is_empty() {
                         let _ = events.send(PlayerEvent::Idle);
                     }
@@ -284,12 +345,30 @@ fn run(
                 _ => {}
             },
             Ok(Event::PlaybackRestart) => {
+                switching = false;
+                if let Ok(t) = mpv.get_property::<f64>("time-pos") {
+                    if t.is_finite() && t >= 0.0 {
+                        last_pos_sent = t;
+                        last_pos_at = std::time::Instant::now();
+                        let _ = events.send(PlayerEvent::Position(t));
+                    }
+                }
+                let now_buf = paused_for_cache || (core_idle && !paused && !idle);
+                if now_buf != buffering_sent {
+                    buffering_sent = now_buf;
+                    let _ = events.send(PlayerEvent::Buffering(now_buf));
+                }
                 if let Some(id) = &current {
                     let _ = events.send(PlayerEvent::Started { video_id: id.clone() });
                 }
             }
             Ok(Event::StartFile) => {
+                switching = false;
                 last_pos_sent = -1.0;
+                if !buffering_sent {
+                    buffering_sent = true;
+                    let _ = events.send(PlayerEvent::Buffering(true));
+                }
             }
             Ok(Event::EndFile(reason)) => {
                 let ended = current.as_ref().and_then(|id| recordings.remove(id));

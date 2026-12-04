@@ -144,7 +144,7 @@
             <span class="confirm">
               {#if pl.synced}
                 Remove “{pl.name}”?
-                <button class="secondary" onclick={hide} title="It stays on your YouTube Music account"><span class="trim">Hide in hum</span></button>
+                <button class="secondary" onclick={hide} title="It stays on your YouTube Music account"><span class="trim">Hide in Flux</span></button>
                 <button class="danger" onclick={del}><span class="trim">Delete from YouTube Music</span></button>
               {:else}
                 Delete “{pl.name}”?
@@ -212,10 +212,10 @@
 <style>
   .page {
     height: 100%;
-    padding: 28px 32px 40px;
+    padding: 20px 24px 36px;
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: 20px;
   }
   .sr {
     position: absolute;
@@ -321,28 +321,32 @@
   .danger {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    height: 44px;
-    padding: 0 20px;
-    border-radius: 999px;
-    font-weight: 700;
+    gap: 7px;
+    height: 38px;
+    padding: 0 16px;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 13.5px;
+    transition: opacity 0.14s var(--ease-out), background-color 0.14s var(--ease-out), border-color 0.14s var(--ease-out);
   }
   .primary {
-    background: var(--accent, var(--accent-default));
+    background: var(--accent);
     color: var(--on-accent);
   }
-  /* One filled button per screen (Play); the rest stay quiet until hovered. */
+  .primary:hover:not(:disabled) {
+    opacity: 0.92;
+  }
   .secondary {
-    background: transparent;
-    color: var(--muted);
-    padding: 0 14px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
   }
   .secondary:hover:not(:disabled) {
-    color: var(--text);
-    background: var(--raised);
+    background: var(--bg-elevated);
+    border-color: var(--border-strong);
   }
   .danger {
-    background: #c43c3c;
+    background: #dc2626;
     color: #fff;
   }
   button:disabled {
