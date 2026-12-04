@@ -50,10 +50,8 @@ Or on Linux / macOS:
 ./ui/node_modules/.bin/tauri dev
 ```
 
-### Discord Rich Presence Setup
-1. Create a free application named **Flux** in the [Discord Developer Portal](https://discord.com/developers/applications).
-2. Copy its **Application ID**.
-3. Open **Flux -> Settings -> Playback & Audio -> Discord Rich Presence** and paste the Application ID (or set `FLUX_DISCORD_CLIENT_ID` in your environment).
+### Discord Rich Presence
+Discord Rich Presence works out of the box on desktop whenever the Discord app is open (showing **Listening to Flux** with track title, artist, album art, and live timestamps). You can toggle it anytime under **Settings -> Playback & Audio**.
 
 ---
 

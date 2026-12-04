@@ -14,9 +14,8 @@ use hum_core::{Engine, Track};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
-/// Paste your Discord Developer Portal Application ID here if you want a compiled-in default,
-/// or configure it directly in Flux Settings -> Playback & Audio -> Discord Rich Presence.
-pub const DEFAULT_DISCORD_CLIENT_ID: &str = "";
+/// Built-in Flux Discord Application ID (public client ID, safe to ship for zero-setup RPC).
+pub const DEFAULT_DISCORD_CLIENT_ID: &str = "1578291427882831994";
 
 const RECONNECT_COOLDOWN: Duration = Duration::from_secs(10);
 
@@ -96,7 +95,12 @@ impl DiscordRpc {
     }
 
     pub fn set_client_id(&self, id: String) {
-        let cleaned = id.trim().to_string();
+        let trimmed = id.trim();
+        let cleaned = if trimmed.is_empty() {
+            DEFAULT_DISCORD_CLIENT_ID.to_string()
+        } else {
+            trimmed.to_string()
+        };
         {
             let mut cur = self.client_id.lock().unwrap();
             if *cur == cleaned {

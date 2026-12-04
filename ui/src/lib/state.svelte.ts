@@ -107,7 +107,6 @@ class Ui {
   normalize = $state(load('hum.normalize', true))
   accountRadio = $state(load('hum.accountRadio', false))
   discordRpc = $state(load('flux.discordRpc', true))
-  discordClientId = $state(load('flux.discordClientId', ''))
   discordStatus = $state<DiscordStatus>({ state: 'disconnected', message: 'Checking Discord...' })
   toast = $state<string | null>(null)
   /** A report the toast offers to copy (a song that wouldn't play). */
@@ -893,13 +892,6 @@ export function setDiscordRpc(on: boolean) {
   api.setDiscordRpc(on).catch(() => {})
 }
 
-export function setDiscordClientId(id: string) {
-  const cleaned = id.trim()
-  ui.discordClientId = cleaned
-  save('flux.discordClientId', cleaned)
-  api.setDiscordClientId(cleaned).catch(() => {})
-}
-
 export async function playNextTrack(track: Track) {
   try {
     await api.playNext(track)
@@ -1041,7 +1033,6 @@ export async function startListening() {
   refreshDownloads()
   api.setNormalize(ui.normalize)
   api.setAccountRadio(ui.accountRadio)
-  if (ui.discordClientId) api.setDiscordClientId(ui.discordClientId).catch(() => {})
   api.setDiscordRpc(ui.discordRpc).catch(() => {})
   api.discordStatus().then((s) => (ui.discordStatus = s)).catch(() => {})
   onDiscordStatus((s) => (ui.discordStatus = s)).catch(() => {})

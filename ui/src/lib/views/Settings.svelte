@@ -13,7 +13,6 @@
     savedPicks,
     setAccountRadio,
     setAutoplay,
-    setDiscordClientId,
     setDiscordRpc,
     setLyricsStyle,
     setMeteredDownloads,
@@ -150,16 +149,6 @@
     return `${(bytes / 1e9).toFixed(1)} GB`
   }
   const month = new Date().toLocaleDateString('en-GB', { month: 'long' })
-
-  let discordIdDraft = $state(ui.discordClientId)
-  $effect(() => {
-    discordIdDraft = ui.discordClientId
-  })
-
-  function saveDiscordId() {
-    setDiscordClientId(discordIdDraft)
-    showToast(discordIdDraft.trim() ? 'Discord Application ID saved' : 'Discord Application ID cleared')
-  }
 
   const qualities: { v: Quality; label: string; detail: string }[] = [
     { v: 'auto', label: 'Auto', detail: 'High quality, stepping down to Data saver if the connection stalls.' },
@@ -398,22 +387,6 @@
               </span>
               <input class="switch" type="checkbox" checked={ui.discordRpc} onchange={(e) => setDiscordRpc(e.currentTarget.checked)} />
             </label>
-
-            {#if ui.discordRpc}
-              <form class="discord-id-row" onsubmit={(e) => (e.preventDefault(), saveDiscordId())}>
-                <label class="sr" for="discord-client-id">Discord Application Client ID</label>
-                <input
-                  id="discord-client-id"
-                  class="rpc-input"
-                  type="text"
-                  bind:value={discordIdDraft}
-                  placeholder="Paste Discord Application ID (from discord.com/developers)"
-                  autocomplete="off"
-                  spellcheck="false"
-                />
-                <button type="submit" class="quiet rpc-save">Save ID</button>
-              </form>
-            {/if}
           </div>
           {#if profile}
             <label class="opt" class:sel={ui.accountRadio}>
@@ -883,42 +856,6 @@
 
   .rpc-pill.state-error .rpc-dot {
     background: #f87171;
-  }
-
-  .discord-id-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .rpc-input {
-    flex: 1;
-    min-width: 0;
-    height: 32px;
-    padding: 0 10px;
-    border-radius: 7px;
-    background: var(--bg-app);
-    border: 1px solid var(--border-subtle);
-    color: var(--text-primary);
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
-    outline: none;
-    user-select: text;
-  }
-
-  .rpc-input:focus {
-    border-color: var(--accent);
-  }
-
-  .rpc-save {
-    height: 32px;
-    padding: 0 12px;
-    flex: none;
-  }
-
-  .sr {
-    position: absolute;
-    left: -9999px;
   }
 
   .opt:has(.switch) > span {
