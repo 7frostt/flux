@@ -12,18 +12,27 @@ mod discord;
 #[cfg(not(target_os = "android"))]
 mod media;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tauri::http::{Response, StatusCode};
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, Manager, State, WindowEvent};
+
+const PALETTE_CACHE_CAP: usize = 50;
 
 struct App {
     engine: Engine,
     http: reqwest::Client,
     account: Arc<Account>,
     sync: Option<Sync>,
-    account_radio: std::sync::atomic::AtomicBool,
+    account_radio: AtomicBool,
+    mini_player: Arc<AtomicBool>,
+    ui_minimized: Arc<AtomicBool>,
+    #[cfg(windows)]
+    webview_low_mem: Arc<AtomicBool>,
+    palette_cache: Mutex<VecDeque<(String, Palette)>>,
     #[cfg(not(target_os = "android"))]
     discord: Arc<discord::DiscordRpc>,
 }
@@ -606,8 +615,39 @@ fn queue(app: State<'_, App>) -> QueueView {
 }
 
 #[tauri::command]
+fn set_mini_player_mode(app: State<'_, App>, handle: tauri::AppHandle, active: bool) {
+    app.mini_player.store(active, Ordering::Relaxed);
+    if active {
+        app.ui_minimized.store(false, Ordering::Relaxed);
+        #[cfg(windows)]
+        if let Some(w) = handle.get_webview_window("main") {
+            apply_webview_memory_level(&w, &app.webview_low_mem, false);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = handle;
+}
+
+#[tauri::command]
 async fn cover_palette(app: State<'_, App>, url: String) -> Res<Palette> {
-    color::palette_from_url(&app.http, &url).await.map_err(err)
+    if let Ok(mut cache) = app.palette_cache.lock() {
+        if let Some(pos) = cache.iter().position(|(k, _)| k == &url) {
+            if let Some(entry) = cache.remove(pos) {
+                let p = entry.1;
+                cache.push_back(entry);
+                return Ok(p);
+            }
+        }
+    }
+    let palette = color::palette_from_url(&app.http, &url).await.map_err(err)?;
+    if let Ok(mut cache) = app.palette_cache.lock() {
+        cache.retain(|(k, _)| k != &url);
+        cache.push_back((url, palette));
+        while cache.len() > PALETTE_CACHE_CAP {
+            cache.pop_front();
+        }
+    }
+    Ok(palette)
 }
 
 /// Webview errors, forwarded into the app log so they show up next to the engine's.
@@ -777,6 +817,41 @@ fn percent_decode(s: &str) -> Result<String, ()> {
     String::from_utf8(out).map_err(|_| ())
 }
 
+#[cfg(windows)]
+fn apply_webview_memory_level(
+    window: &tauri::WebviewWindow,
+    low_mem_flag: &AtomicBool,
+    low: bool,
+) {
+    if low_mem_flag.swap(low, Ordering::Relaxed) == low {
+        return;
+    }
+    let _ = window.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+        };
+        use windows_core::Interface;
+
+        // SAFETY: We are inside Tauri's with_webview UI-thread callback with a live controller.
+        unsafe {
+            let controller = webview.controller();
+            if let Ok(core) = controller.CoreWebView2() {
+                if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                    let level = if low {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+                    } else {
+                        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+                    };
+                    if let Err(e) = wv19.SetMemoryUsageTargetLevel(level) {
+                        log::debug!("webview2 SetMemoryUsageTargetLevel({low}): {e}");
+                    }
+                }
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -785,6 +860,66 @@ pub fn run() {
                 .level(log::LevelFilter::Info)
                 .build(),
         )
+        .on_window_event(|window, event| {
+            if window.label() != "main" {
+                return;
+            }
+            let Some(app) = window.try_state::<App>() else {
+                return;
+            };
+            match event {
+                WindowEvent::Resized(_) => {
+                    let minimized = window.is_minimized().unwrap_or(false);
+                    let in_mini = app.mini_player.load(Ordering::Relaxed);
+                    if minimized && !in_mini {
+                        app.ui_minimized.store(true, Ordering::Relaxed);
+                        #[cfg(windows)]
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            apply_webview_memory_level(&wv, &app.webview_low_mem, true);
+                        }
+                    } else if !minimized {
+                        let was_minimized = app.ui_minimized.swap(false, Ordering::Relaxed);
+                        #[cfg(windows)]
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            apply_webview_memory_level(&wv, &app.webview_low_mem, false);
+                        }
+                        if was_minimized {
+                            let u = hum_core::engine::Update::Position {
+                                secs: app.engine.position(),
+                            };
+                            let _ = window.app_handle().emit("hum://update", u);
+                        }
+                    }
+                }
+                WindowEvent::Focused(focused) => {
+                    let in_mini = app.mini_player.load(Ordering::Relaxed);
+                    if *focused {
+                        let was_minimized = app.ui_minimized.swap(false, Ordering::Relaxed);
+                        #[cfg(windows)]
+                        if let Some(wv) = window.app_handle().get_webview_window("main") {
+                            apply_webview_memory_level(&wv, &app.webview_low_mem, false);
+                        }
+                        if was_minimized {
+                            let u = hum_core::engine::Update::Position {
+                                secs: app.engine.position(),
+                            };
+                            let _ = window.app_handle().emit("hum://update", u);
+                        }
+                    } else if !in_mini {
+                        let hidden_or_min = window.is_minimized().unwrap_or(false)
+                            || !window.is_visible().unwrap_or(true);
+                        if hidden_or_min {
+                            app.ui_minimized.store(true, Ordering::Relaxed);
+                            #[cfg(windows)]
+                            if let Some(wv) = window.app_handle().get_webview_window("main") {
+                                apply_webview_memory_level(&wv, &app.webview_low_mem, true);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("img", |ctx, request, responder| {
             let app = ctx.app_handle();
             let http = app.state::<App>().http.clone();
@@ -813,8 +948,13 @@ pub fn run() {
             // In the data dir: the system may wipe the cache dir.
             engine.set_downloads(hum_core::downloads::Downloads::new(app.path().app_data_dir()?.join("downloads")));
             engine.set_session_file(app.path().app_data_dir()?.join("session.json"));
+            let mini_player = Arc::new(AtomicBool::new(false));
+            let ui_minimized = Arc::new(AtomicBool::new(false));
+            #[cfg(windows)]
+            let webview_low_mem = Arc::new(AtomicBool::new(false));
             let mut updates = engine.subscribe();
             let handle = app.handle().clone();
+            let ui_minimized_loop = ui_minimized.clone();
             #[cfg(target_os = "android")]
             {
                 let (handle, engine) = (handle.clone(), engine.clone());
@@ -829,6 +969,11 @@ pub fn run() {
                         Ok(u) => {
                             #[cfg(target_os = "android")]
                             if matches!(u, hum_core::engine::Update::Position { .. }) && !android::ui_visible() {
+                                continue;
+                            }
+                            if matches!(u, hum_core::engine::Update::Position { .. })
+                                && ui_minimized_loop.load(Ordering::Relaxed)
+                            {
                                 continue;
                             }
                             let _ = handle.emit("hum://update", u);
@@ -870,6 +1015,11 @@ pub fn run() {
                 account,
                 sync,
                 account_radio: Default::default(),
+                mini_player,
+                ui_minimized,
+                #[cfg(windows)]
+                webview_low_mem,
+                palette_cache: Mutex::new(VecDeque::with_capacity(PALETTE_CACHE_CAP)),
                 #[cfg(not(target_os = "android"))]
                 discord,
             });
@@ -918,6 +1068,7 @@ pub fn run() {
             remove_all_downloads,
             set_account_radio,
             queue,
+            set_mini_player_mode,
             cover_palette,
             set_liked,
             is_liked,

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, fmtTime, type Lyrics } from '../api'
+  import { fmtTime, type Lyrics } from '../api'
   import {
     adjustLyricOffset,
     clockState,
@@ -7,6 +7,7 @@
     getLivePlaybackTime,
     getLyricOffset,
     getSavedLyricVariant,
+    loadLyrics,
     lyricDebug,
     lyricVersions,
     player,
@@ -18,6 +19,7 @@
     stepLyricVersion,
     syncLyricsToLine,
     ui,
+    visibility,
     type LyricsStyle,
   } from '../state.svelte'
   import Icon from './Icon.svelte'
@@ -46,8 +48,7 @@
     status = 'loading'
     setLyricVersionState(t.id, 0, 0, '')
     const dur = t.duration && t.duration > 0 ? t.duration : player.duration > 0 ? player.duration : undefined
-    api
-      .lyrics(t, dur)
+    loadLyrics(t, dur)
       .then((l) => {
         if (player.current?.id !== t.id) return
         lyrics = l
@@ -106,9 +107,12 @@
     seekPlayback(at)
   }
 
+  /** Inline Lyrics is covered whenever Fullscreen Lyrics is open; suspend it to avoid duplicate RAF/GPU work. */
+  const suspended = $derived(visibility.hidden || (!fullscreen && ui.lyricsFullscreen))
+
   $effect(() => {
     const offset = syncOffset
-    // Depend ONLY on discrete clock changes (seek, pause/resume, buffering, track change)
+    // Depend ONLY on discrete clock changes (seek, pause/resume, buffering, track change, visibility)
     // so steady mpv ticks never cancel and restart the 60fps RAF loop.
     void clockState.seq
     void player.loading
@@ -118,6 +122,7 @@
       active = -1
       return
     }
+    if (suspended) return
     if (player.paused || player.loading || player.buffering) {
       active = indexAt(getLivePlaybackTime() + offset)
       return
@@ -322,7 +327,11 @@
     </div>
   {:else if lines && ui.lyricsStyle === 'mograph'}
     <!-- MOGRAPH MODE: True After Effects-style 3D Kinetic Typography Stage -->
-    <MographStage {lines} {active} source={lyrics.source} {fullscreen} />
+    {#if fullscreen || !ui.lyricsFullscreen}
+      <MographStage {lines} {active} source={lyrics.source} {fullscreen} />
+    {:else}
+      <div class="center-msg" aria-hidden="true"></div>
+    {/if}
   {:else if lines}
     <!-- KARAOKE MODE: classic crisp synced scrolling lyrics -->
     <div

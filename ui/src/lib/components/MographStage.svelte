@@ -1,7 +1,7 @@
 <script lang="ts">
   import { artistLine, fmtTime, img, type LyricLine } from '../api'
   import { assignLineIcons, type MographIcon } from '../mographIcons'
-  import { getLivePlaybackTime, getLyricOffset, player, ui, type MographPreset } from '../state.svelte'
+  import { getLivePlaybackTime, getLyricOffset, player, ui, visibility, type MographPreset } from '../state.svelte'
   import FluidMeshBg from './FluidMeshBg.svelte'
 
   let {
@@ -851,6 +851,7 @@
   })
 
   $effect(() => {
+    if (visibility.hidden) return
     let raf = 0
     let lastNow = performance.now()
     let floatClock = 0
@@ -1170,6 +1171,7 @@
 <div
   class="mograph-viewport preset-{preset}"
   class:fullscreen
+  class:stage-hidden={visibility.hidden}
   class:glitching={glitchFlash > 0.12}
   style:--glitch-px="{(2.2 + glitchFlash * 5.2).toFixed(2)}px"
   role="region"
@@ -1182,6 +1184,7 @@
       pulse={bgPulse}
       isChorus={activeLine?.isChorus ?? false}
       paused={player.paused || player.loading || player.buffering}
+      hidden={visibility.hidden}
       {preset}
       {reducedMotion}
     />
@@ -1577,6 +1580,11 @@
 
   .mograph-viewport.fullscreen {
     border-radius: 0;
+  }
+
+  /* Suspend ambient GPU/CSS animations whenever window is minimized or hidden */
+  .mograph-viewport.stage-hidden :global(*) {
+    animation-play-state: paused !important;
   }
 
   /* Ambient album-art wash + reactive background pulse */

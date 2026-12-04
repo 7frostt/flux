@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { api, artistLine, artistLinks, fmtTime, img, type TrackNote } from '../api'
   import { cubicOut } from 'svelte/easing'
   import { flip } from 'svelte/animate'
@@ -172,10 +173,13 @@
   }
   // The cover slides off, the next (or previous) song is shown at once, and its cover slides
   // in from the other side. Previous more than 3 s in restarts this song, as the button does.
+  let swipeTimer: ReturnType<typeof setTimeout> | undefined
+  onDestroy(() => clearTimeout(swipeTimer))
   function swipeSong(dir: number) {
     artSettling = true
     artDx = dir * innerWidth
-    setTimeout(() => {
+    clearTimeout(swipeTimer)
+    swipeTimer = setTimeout(() => {
       const target = dir < 0 ? player.queue[player.index + 1] : player.position > 3 ? player.current : player.queue[player.index - 1]
       if (target) player.current = target
       if (dir < 0) api.next()
@@ -370,7 +374,7 @@
                 onclick={() => tapRow(at)}
                 animate:flip={{ duration: 260 * motion, easing: cubicOut }}
               >
-                {#if q.thumb}<img class="qart" src={img(q.thumb)} alt="" loading="lazy" />{:else}<div class="qart"></div>{/if}
+                {#if q.thumb}<img class="qart" src={img(q.thumb)} alt="" loading="lazy" decoding="async" />{:else}<div class="qart"></div>{/if}
                 <span class="qtext"><span class="ellipsis qt">{q.title}</span><span class="ellipsis qs">{artistLine(q)}</span></span>
                 <span class="why">{at === player.index ? 'Playing' : at > player.index ? why(q.id) : ''}</span>
                 <span class="qd">{fmtTime(q.duration)}</span>

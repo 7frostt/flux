@@ -5,9 +5,9 @@
 
 <div class="mosaic" class:grid={covers.length >= 4} style="width:{size}px;height:{size}px;border-radius:{radius}px">
   {#if covers.length >= 4}
-    {#each covers.slice(0, 4) as c}<img src={img(c)} alt="" loading="lazy" />{/each}
+    {#each covers.slice(0, 4) as c}<img src={img(c)} alt="" loading="lazy" decoding="async" />{/each}
   {:else if covers.length}
-    <img src={img(covers[0])} alt="" loading="lazy" />
+    <img src={img(covers[0])} alt="" loading="lazy" decoding="async" />
   {:else}
     <svg class="empty" width={size * 0.4} height={size * 0.4} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 18V5l12-2v13" /><circle cx="6" cy="18" r="3" /><circle cx="18" cy="16" r="3" /></svg>
   {/if}

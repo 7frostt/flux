@@ -1843,6 +1843,8 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-log",
  "tokio",
+ "webview2-com",
+ "windows-core",
 ]
 
 [[package]]

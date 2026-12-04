@@ -42,7 +42,7 @@
   {:else}
     <span class="artwrap">
       {#if track.thumb}
-        <img class="cover art" src={img(track.thumb)} alt="" loading="lazy" width="40" height="40" />
+        <img class="cover art" src={img(track.thumb)} alt="" loading="lazy" decoding="async" width="40" height="40" />
       {:else}
         <div class="cover art"></div>
       {/if}

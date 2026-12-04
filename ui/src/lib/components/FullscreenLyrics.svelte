@@ -15,6 +15,7 @@
     setMographPreset,
     stepLyricVersion,
     ui,
+    visibility,
     type LyricsStyle,
     type MographPreset,
   } from '../state.svelte'
@@ -59,7 +60,7 @@
   }
 
   $effect(() => {
-    if (!debugOpen) return
+    if (!debugOpen || visibility.hidden) return
     let raf = 0
     const tick = (now: number) => {
       debugAudioSecs = getLivePlaybackTime(now)

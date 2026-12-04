@@ -354,7 +354,7 @@
               <div class="dc-art">
                 {#if discordConfig.showArtwork && !discordConfig.hideDetails}
                   {#if previewCover}
-                    <img src={previewCover} alt="" width="64" height="64" />
+                    <img src={previewCover} alt="" width="64" height="64" loading="lazy" decoding="async" />
                   {:else}
                     <div class="dc-sample-art" aria-hidden="true">
                       <span class="dc-sample-glow"></span>

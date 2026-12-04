@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
   import { api, artistLine, artistLinks, fmtTime, img } from '../api'
   import { isAudioFxActive } from '../audioFx'
   import { audioFx, layout, openLyrics, openNowPlaying, player, setQuality, toggleLike, toggleMiniPlayer, ui } from '../state.svelte'
@@ -14,6 +15,8 @@
   let start: { x: number; y: number; t: number } | null = null
   let axis: 'x' | 'y' | null = null
   let swiped = false
+  let swipeTimer: ReturnType<typeof setTimeout> | undefined
+  onDestroy(() => clearTimeout(swipeTimer))
   function down(e: PointerEvent) {
     if (!layout.phone || e.pointerType === 'mouse' || !player.current) return
     if (e.clientX < 24 || e.clientX > innerWidth - 24) return
@@ -47,7 +50,8 @@
       const dir = Math.sign(mx)
       settling = true
       dx = dir * width
-      setTimeout(() => {
+      clearTimeout(swipeTimer)
+      swipeTimer = setTimeout(() => {
         const target = dir < 0 ? player.queue[player.index + 1] : player.position > 3 ? player.current : player.queue[player.index - 1]
         if (target) player.current = target
         if (dir < 0) api.next()
@@ -101,7 +105,7 @@
     {#if player.current}
       <div class="np">
         {#if player.current.thumb}
-          <img class="cover art" src={img(player.current.thumb)} alt="" width="48" height="48" />
+          <img class="cover art" src={img(player.current.thumb)} alt="" width="48" height="48" decoding="async" />
         {:else}
           <div class="cover art"></div>
         {/if}

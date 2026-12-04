@@ -42,7 +42,7 @@
   <BackButton />
   {#if artist}
     <header class="hero" class:plain={!artist.banner}>
-      {#if artist.banner}<img class="banner" src={img(artist.banner)} alt="" />{/if}
+      {#if artist.banner}<img class="banner" src={img(artist.banner)} alt="" loading="lazy" decoding="async" />{/if}
       <div class="shade"></div>
       <div class="who">
         <h1>{artist.name}</h1>

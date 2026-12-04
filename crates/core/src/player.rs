@@ -56,19 +56,28 @@ fn init_mpv() -> Result<Mpv> {
         libc::setlocale(libc::LC_NUMERIC, c"C".as_ptr());
     }
     let mpv = Mpv::with_initializer(|init| {
+        // Strictly audio-only: never allocate video framebuffers, subtitle/font renderers, OSD, or Lua scripts.
         init.set_option("vid", "no")?;
         init.set_option("video", "no")?;
+        init.set_option("vo", "null")?;
         init.set_option("audio-display", "no")?;
+        init.set_option("sid", "no")?;
+        init.set_option("sub-auto", "no")?;
+        init.set_option("osc", "no")?;
+        init.set_option("osd-level", 0i64)?;
+        init.set_option("osd-bar", "no")?;
+        init.set_option("load-scripts", "no")?;
+        init.set_option("load-stats-overlay", "no")?;
         // Tight 100ms audio output buffer so WASAPI latency stays low and time-pos tracks speakers closely.
         init.set_option("audio-buffer", 0.1f64)?;
         init.set_option("gapless-audio", "weak")?;
         init.set_option("prefetch-playlist", "yes")?;
         init.set_option("cache", "yes")?;
-        // 20 s ahead rides out a network hiccup; more just wastes data when a song is skipped
-        // (60 s was ~1 MB per early skip at High). Auto quality handles a slow connection.
-        init.set_option("cache-secs", 20i64)?;
-        init.set_option("demuxer-max-bytes", "8MiB")?;
-        init.set_option("demuxer-readahead-secs", 20i64)?;
+        // Cap demuxer cache to audio-appropriate limits (prevents mpv's 50MiB default back-buffer).
+        init.set_option("cache-secs", 30i64)?;
+        init.set_option("demuxer-max-bytes", "16MiB")?;
+        init.set_option("demuxer-max-back-bytes", "8MiB")?;
+        init.set_option("demuxer-readahead-secs", 30i64)?;
         init.set_option("network-timeout", 15i64)?;
         init.set_option("ytdl", "no")?;
         init.set_option("idle", "yes")?;

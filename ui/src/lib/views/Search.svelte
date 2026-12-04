@@ -164,7 +164,7 @@
             <div class="rrow">
               <button class="ropen" use:prefetchOnHover={r.kind === 'song' ? r.track.id : null} onclick={() => openRecent(r)}>
                 {#if recentThumb(r)}
-                  <img class="cover rart" class:round={r.kind === 'artist'} src={img(recentThumb(r))} alt="" loading="lazy" width="48" height="48" />
+                  <img class="cover rart" class:round={r.kind === 'artist'} src={img(recentThumb(r))} alt="" loading="lazy" decoding="async" width="48" height="48" />
                 {:else}
                   <div class="cover rart" class:round={r.kind === 'artist'}></div>
                 {/if}
@@ -215,7 +215,7 @@
         {#if top?.kind === 'artist'}
           {@const a = top}
           <div class="top">
-            {#if a.thumb}<img class="cover topart round" src={img(a.thumb)} alt="" />{:else}<div class="cover topart round"></div>{/if}
+            {#if a.thumb}<img class="cover topart round" src={img(a.thumb)} alt="" loading="lazy" decoding="async" />{:else}<div class="cover topart round"></div>{/if}
             <div class="titles">
               <button class="toptitle open" onclick={() => (rememberPick({ kind: 'artist', id: a.id, name: a.name, thumb: a.thumb }), openArtist(a.id))}>{a.name}</button>
               <div class="muted meta">Artist{#if a.detail}<span class="dot" aria-hidden="true">·</span>{a.detail}{/if}</div>
@@ -228,7 +228,7 @@
         {:else if top?.kind === 'album'}
           {@const al = top}
           <div class="top">
-            {#if al.thumb}<img class="cover topart" src={img(al.thumb)} alt="" />{:else}<div class="cover topart"></div>{/if}
+            {#if al.thumb}<img class="cover topart" src={img(al.thumb)} alt="" loading="lazy" decoding="async" />{:else}<div class="cover topart"></div>{/if}
             <div class="titles">
               <button class="toptitle open" onclick={() => (rememberPick(al), openAlbum(al.id))}>{al.title}</button>
               <div class="muted meta">Album{#if al.detail}<span class="dot" aria-hidden="true">·</span>{al.detail}{/if}</div>
@@ -241,7 +241,7 @@
         {:else if topSong}
           {@const t = topSong}
           <div class="top" role="group" aria-label={t.title} onmouseenter={() => hoverPrefetch(t.id)} onmouseleave={hoverCancel}>
-            {#if t.cover}<img class="cover topart" src={img(t.cover)} alt="" />{:else}<div class="cover topart"></div>{/if}
+            {#if t.cover}<img class="cover topart" src={img(t.cover)} alt="" loading="lazy" decoding="async" />{:else}<div class="cover topart"></div>{/if}
             <div class="titles">
               <div class="toptitle">{t.title}</div>
               <div class="muted meta">

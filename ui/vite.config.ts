@@ -7,5 +7,11 @@ export default defineConfig({
   // unstyled.
   plugins: [svelte({ emitCss: false })],
   clearScreen: false,
-  server: { port: 5173, strictPort: true },
+  server: {
+    port: 5173,
+    strictPort: true,
+    watch: {
+      awaitWriteFinish: { stabilityThreshold: 80, pollInterval: 20 },
+    },
+  },
 })

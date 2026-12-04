@@ -7,6 +7,7 @@
     pulse = 0,
     isChorus = false,
     paused = false,
+    hidden = false,
     preset = 'kinetic',
     reducedMotion = false,
   }: {
@@ -14,6 +15,7 @@
     pulse?: number
     isChorus?: boolean
     paused?: boolean
+    hidden?: boolean
     preset?: MographPreset
     reducedMotion?: boolean
   } = $props()
@@ -125,7 +127,7 @@
 
   $effect(() => {
     const el = canvas
-    if (!el) return
+    if (!el || hidden) return
     const ctx = el.getContext('2d', { alpha: false })
     if (!ctx) return
 
@@ -201,7 +203,20 @@
     }
 
     raf = requestAnimationFrame(draw)
-    return () => cancelAnimationFrame(raf)
+    return () => {
+      cancelAnimationFrame(raf)
+    }
+  })
+
+  // Release canvas backing texture immediately when unmounted
+  $effect(() => {
+    const el = canvas
+    return () => {
+      if (el) {
+        el.width = 0
+        el.height = 0
+      }
+    }
   })
 </script>
 

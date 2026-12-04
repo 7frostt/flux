@@ -540,7 +540,7 @@
               >
                 <span class="idx">{String(i + 1).padStart(2, '0')}</span>
                 {#if t.thumb}
-                  <img class="cover sq" src={img(t.thumb)} alt="" width="38" height="38" loading="lazy" />
+                  <img class="cover sq" src={img(t.thumb)} alt="" width="38" height="38" loading="lazy" decoding="async" />
                 {:else}
                   <div class="cover sq"></div>
                 {/if}
@@ -585,7 +585,7 @@
                 oncontextmenu={(e) => openAddMenu([q], e)}
               >
                 {#if q.thumb}
-                  <img class="cover un-art" src={img(q.thumb)} alt="" width="36" height="36" loading="lazy" />
+                  <img class="cover un-art" src={img(q.thumb)} alt="" width="36" height="36" loading="lazy" decoding="async" />
                 {:else}
                   <div class="cover un-art"></div>
                 {/if}
@@ -614,7 +614,7 @@
           {@const cur = player.current}
           <button class="np-art-btn" onclick={openNowPlaying} aria-label={`Open full Now Playing view for ${cur.title}`}>
             {#if cur.cover || cur.thumb}
-              <img class="cover np-art" src={img(cur.cover ?? cur.thumb, true)} alt={`${cur.title} cover`} />
+              <img class="cover np-art" src={img(cur.cover ?? cur.thumb, true)} alt={`${cur.title} cover`} decoding="async" />
             {:else}
               <div class="cover np-art"></div>
             {/if}

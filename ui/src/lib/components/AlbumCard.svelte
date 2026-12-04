@@ -40,7 +40,7 @@
 <div class="card">
   <div class="artwrap">
     {#if album.thumb}
-      <img class="cover art" src={img(album.thumb)} alt="" loading="lazy" />
+      <img class="cover art" src={img(album.thumb)} alt="" loading="lazy" decoding="async" />
     {:else}
       <div class="cover art"></div>
     {/if}

@@ -200,7 +200,7 @@
           <div class="skeleton sk-box"></div>
         {:else if profile}
           <div class="card-row">
-            {#if profile.photo}<img class="avatar" src={img(profile.photo)} alt="" width="42" height="42" />{:else}<div class="avatar"></div>{/if}
+            {#if profile.photo}<img class="avatar" src={img(profile.photo)} alt="" width="42" height="42" loading="lazy" decoding="async" />{:else}<div class="avatar"></div>{/if}
             <div class="who">
               <span class="ol ellipsis">{profile.name}</span>
               {#if profile.email}<span class="od ellipsis">{profile.email}</span>{/if}

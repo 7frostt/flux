@@ -6,8 +6,10 @@
     getLivePlaybackTime,
     getLyricOffset,
     getSavedLyricVariant,
+    loadLyrics,
     player,
     setMiniPlayer,
+    visibility,
   } from '../state.svelte'
   import Icon from './Icon.svelte'
 
@@ -20,8 +22,7 @@
     activeText = ''
     if (!t) return
     const dur = t.duration && t.duration > 0 ? t.duration : player.duration > 0 ? player.duration : undefined
-    api
-      .lyrics(t, dur)
+    loadLyrics(t, dur)
       .then((l) => {
         if (player.current?.id === t.id) lyrics = l
       })
@@ -61,6 +62,7 @@
       }
       return ans >= 0 ? (ls[ans].text || '♪') : ''
     }
+    if (visibility.hidden) return
     if (player.paused || player.loading || player.buffering) {
       activeText = pick(getLivePlaybackTime() + offset)
       return

@@ -101,7 +101,7 @@
     style={layout.phone ? undefined : `left:${pos.left}px;top:${pos.top}px`}>
     {#if single}
       <div class="song">
-        {#if single.thumb}<img class="sart" src={img(single.thumb)} alt="" />{:else}<div class="sart"></div>{/if}
+        {#if single.thumb}<img class="sart" src={img(single.thumb)} alt="" loading="lazy" decoding="async" />{:else}<div class="sart"></div>{/if}
         <span class="text"><span class="ellipsis">{single.title}</span><span class="muted n ellipsis">{artistLine(single)}</span></span>
       </div>
       <div class="acts">

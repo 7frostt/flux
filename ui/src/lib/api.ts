@@ -150,6 +150,7 @@ export const api = {
   setMeteredDownloads: (on: boolean) => invoke<void>('set_metered_downloads', { on }),
   dataUsed: () => invoke<{ month: number; total: number; auto_low: boolean }>('data_used'),
   coverPalette: (url: string) => invoke<Palette>('cover_palette', { url }),
+  setMiniPlayerMode: (active: boolean) => invoke<void>('set_mini_player_mode', { active }),
   account: () => invoke<Profile | null>('account'),
   signIn: () => invoke<void>('sign_in'),
   signOut: () => invoke<void>('sign_out'),

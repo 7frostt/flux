@@ -1,6 +1,6 @@
 import { LogicalSize, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { api, onDiscordStatus, onSync, onUpdate, type AlbumPage, type ArtistPage, type DiscordConfig, type DiscordStatus, type DiscordStatusDisplay, type HomeShelf, type QuickPicks, type SearchResults, type Palette, type PlaylistSummary, type DownloadStatus, type Quality, type Repeat, type Track } from './api'
+import { api, onDiscordStatus, onSync, onUpdate, type AlbumPage, type ArtistPage, type DiscordConfig, type DiscordStatus, type DiscordStatusDisplay, type HomeShelf, type Lyrics, type QuickPicks, type SearchResults, type Palette, type PlaylistSummary, type DownloadStatus, type Quality, type Repeat, type Track } from './api'
 import { buildMpvAudioFilter, EQ_PRESETS, sanitizeAudioFx, type AudioFxConfig, type EqPresetId } from './audioFx'
 import { applyThemeTokens, isThemeId, THEME_MAP, type ThemeId } from './themes'
 
@@ -167,6 +167,11 @@ export const discordConfig = $state<DiscordConfig>(initialDiscordConfig())
 
 export const player = new Player()
 export const ui = new Ui()
+
+/** Reactive page visibility flag so 60fps animations and RAF loops pause completely while minimized/hidden. */
+export const visibility = $state({
+  hidden: typeof document !== 'undefined' ? document.hidden : false,
+})
 
 // ---- single source-of-truth playback clock & lyric sync state -------------
 
@@ -484,8 +489,10 @@ export async function setMiniPlayer(open: boolean) {
       /* still render compact overlay cleanly in non-Tauri preview */
     }
     ui.miniPlayer = true
+    api.setMiniPlayerMode(true).catch(() => {})
   } else {
     ui.miniPlayer = false
+    api.setMiniPlayerMode(false).catch(() => {})
     try {
       const win = getCurrentWindow()
       await win.setAlwaysOnTop(false)
@@ -651,6 +658,15 @@ export function back() {
   show(prev)
 }
 
+/** Read from an LRU Map, promoting `key` to most-recently-used. */
+export function lruGet<K, V>(map: Map<K, V>, key: K): V | undefined {
+  if (!map.has(key)) return undefined
+  const v = map.get(key) as V
+  map.delete(key)
+  map.set(key, v)
+  return v
+}
+
 /** Set `key`, dropping the oldest entries past `cap` (Maps keep insertion order). */
 export function capSet<K, V>(map: Map<K, V>, key: K, value: V, cap: number) {
   map.delete(key)
@@ -658,10 +674,53 @@ export function capSet<K, V>(map: Map<K, V>, key: K, value: V, cap: number) {
   while (map.size > cap) map.delete(map.keys().next().value as K)
 }
 
-// Session caches, so Back and revisits are instant. They live here, not in the views, because
-// a view's own variables are thrown away whenever you navigate off it.
+// Bounded LRU session caches (max 50 entries) so Back/revisits are instant without unbounded RAM growth.
 export const searchCache = new Map<string, SearchResults>()
 export const quickPicksCache = new Map<string, QuickPicks>()
+export const lyricsCache = new Map<string, Lyrics | null>()
+const paletteCache = new Map<string, Palette>()
+const lyricsInflight = new Map<string, Promise<Lyrics | null>>()
+
+export async function loadLyrics(track: Track, duration?: number): Promise<Lyrics | null> {
+  const hit = lruGet(lyricsCache, track.id)
+  if (hit !== undefined) return hit
+  let pending = lyricsInflight.get(track.id)
+  if (!pending) {
+    pending = api
+      .lyrics(track, duration)
+      .then((res) => {
+        capSet(lyricsCache, track.id, res, 50)
+        return res
+      })
+      .finally(() => {
+        lyricsInflight.delete(track.id)
+      })
+    lyricsInflight.set(track.id, pending)
+  }
+  return pending
+}
+
+function loadCoverPalette(url: string, trackId: string) {
+  const cachedPalette = lruGet(paletteCache, url)
+  if (cachedPalette) {
+    if (player.current?.id === trackId) {
+      player.palette = cachedPalette
+      applyPalette()
+    }
+    return
+  }
+  api
+    .coverPalette(url)
+    .then((p) => {
+      capSet(paletteCache, url, p, 50)
+      if (player.current?.id === trackId) {
+        player.palette = p
+        applyPalette()
+      }
+    })
+    .catch(() => {})
+}
+
 /** The last Quick picks, kept across launches so Home opens with them at once. */
 export const savedPicks = {
   get: () => load<QuickPicks | null>('hum.quickPicks', null),
@@ -673,11 +732,11 @@ export const homeFeed = $state<{ shelves: HomeShelf[] | null; at: number }>({ sh
 const artistCache = new Map<string, Promise<ArtistPage>>()
 const albumCache = new Map<string, Promise<AlbumPage>>()
 function cached<T>(cache: Map<string, Promise<T>>, id: string, fetch: (id: string) => Promise<T>): Promise<T> {
-  let p = cache.get(id)
+  let p = lruGet(cache, id)
   if (!p) {
     p = fetch(id)
     p.catch(() => cache.delete(id))
-    capSet(cache, id, p, 30)
+    capSet(cache, id, p, 50)
   }
   return p
 }
@@ -1058,20 +1117,28 @@ async function restoreSession() {
   snapPlaybackClock(s.position, performance.now(), true)
   api.isLiked(track.id).then((l) => (player.liked = l)).catch(() => {})
   if (track.thumb) {
-    api
-      .coverPalette(track.thumb)
-      .then((p) => {
-        if (player.current?.id === track.id) {
-          player.palette = p
-          applyPalette()
-        }
-      })
-      .catch(() => {})
+    loadCoverPalette(track.thumb, track.id)
   }
 }
 
-export async function startListening() {
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme)
+let listeningCleanup: (() => void) | null = null
+
+export function startListening(): () => void {
+  if (listeningCleanup) return listeningCleanup
+
+  let disposed = false
+  const cleanups: (() => void)[] = []
+
+  const colorSchemeMq = matchMedia('(prefers-color-scheme: dark)')
+  colorSchemeMq.addEventListener('change', applyTheme)
+  cleanups.push(() => colorSchemeMq.removeEventListener('change', applyTheme))
+
+  const onVisibility = () => {
+    visibility.hidden = document.hidden
+  }
+  document.addEventListener('visibilitychange', onVisibility)
+  cleanups.push(() => document.removeEventListener('visibilitychange', onVisibility))
+
   applyTheme()
   api.setQuality(ui.quality)
   api.setAutoplay(ui.autoplay)
@@ -1084,7 +1151,12 @@ export async function startListening() {
   api.setAccountRadio(ui.accountRadio)
   api.updateDiscordPresence($state.snapshot(discordConfig)).catch(() => {})
   api.discordStatus().then((s) => (ui.discordStatus = s)).catch(() => {})
-  onDiscordStatus((s) => (ui.discordStatus = s)).catch(() => {})
+  onDiscordStatus((s) => (ui.discordStatus = s))
+    .then((unlisten) => {
+      if (disposed) unlisten()
+      else cleanups.push(unlisten)
+    })
+    .catch(() => {})
   applyAudioFx(true)
   refreshRecent()
   refreshPlaylists()
@@ -1095,7 +1167,13 @@ export async function startListening() {
     },
     showToast,
   )
-  await onUpdate((u) => {
+    .then((fns) => {
+      if (disposed) fns.forEach((f) => f())
+      else cleanups.push(...fns)
+    })
+    .catch(() => {})
+
+  void onUpdate((u) => {
     switch (u.type) {
       case 'now_playing': {
         const now = performance.now()
@@ -1119,15 +1197,7 @@ export async function startListening() {
         }).catch(() => {})
         const art = u.track.thumb
         if (art) {
-          api
-            .coverPalette(art)
-            .then((p) => {
-              if (player.current?.id === u.track.id) {
-                player.palette = p
-                applyPalette()
-              }
-            })
-            .catch(() => {})
+          loadCoverPalette(art, u.track.id)
         }
         break
       }
@@ -1193,7 +1263,24 @@ export async function startListening() {
         break
     }
   })
-  restoreSession()
+    .then((unlisten) => {
+      if (disposed) unlisten()
+      else cleanups.push(unlisten)
+      if (!disposed) restoreSession()
+    })
+    .catch(() => {})
+
+  listeningCleanup = () => {
+    disposed = true
+    listeningCleanup = null
+    clearTimeout(downloadPoll)
+    clearTimeout(toastTimer)
+    clearTimeout(hoverTimer)
+    stopSleep()
+    for (const fn of cleanups) fn()
+    cleanups.length = 0
+  }
+  return listeningCleanup
 }
 
 /** Start a list playing from `index`, keeping the list as the queue. */

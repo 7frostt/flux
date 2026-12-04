@@ -20,7 +20,7 @@
   import AudioFxDrawer from './lib/components/AudioFxDrawer.svelte'
 
   onMount(() => {
-    startListening()
+    return startListening()
   })
 
   const motion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1
