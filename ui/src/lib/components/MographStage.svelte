@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { fmtTime, img, type LyricLine } from '../api'
+  import { artistLine, fmtTime, img, type LyricLine } from '../api'
   import { assignLineIcons, type MographIcon } from '../mographIcons'
   import { getLivePlaybackTime, getLyricOffset, player, ui, type MographPreset } from '../state.svelte'
+  import FluidMeshBg from './FluidMeshBg.svelte'
 
   let {
     lines,
@@ -18,7 +19,7 @@
   // Zero artificial lead: lines and words trigger right at liveTime (plus user's manual offset)
   const WORD_VISUAL_LEAD = 0
 
-  type WordAnim = 'mask' | 'slam' | 'flip' | 'char-wave' | 'glitch-slice' | 'cinematic-wide'
+  type WordAnim = 'mask' | 'slam' | 'flip' | 'char-wave' | 'glitch-slice' | 'cinematic-wide' | 'curtain-wipe'
   type WordDeco = 'none' | 'highlight' | 'underline-arc' | 'underline-wave' | 'underline-double' | 'brackets'
   type ShotKind = 'push' | 'whip' | 'pull' | 'drop' | 'punch' | 'tilt'
   type ShapeKind = 'ring-dashed' | 'ring-arc' | 'crosshair' | 'diamond' | 'triangle' | 'slash'
@@ -67,12 +68,24 @@
     pulseWeight: number
   }
 
+  interface AdlibCue {
+    text: string
+    at: number
+  }
+
   interface PreparedLine {
     index: number
     at: number
     endAt: number
+    vocalEndAt: number
+    rawText: string
+    isChorus: boolean
+    isAdlibLine: boolean
+    isInstrumental: boolean
+    impactIdx: number
     flatWords: TimedWord[]
     clusters: TimedWord[][]
+    adlibs: AdlibCue[]
     layout: LayoutMode
     ghostWord: string
     pose: LinePose
@@ -144,6 +157,61 @@
 
   function clamp(v: number, lo: number, hi: number): number {
     return v < lo ? lo : v > hi ? hi : v
+  }
+
+  function normalizeChorusKey(text: string): string {
+    return text
+      .toLowerCase()
+      .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+      .replace(/[^a-z0-9\s]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  function isInstrumentalText(text: string): boolean {
+    const t = text.trim()
+    if (!t || t === '♪' || t === '♫' || t === '•••' || t === '...') return true
+    return /^[\[(]?\s*(instrumental|music|interlude|guitar solo|piano solo|solo|break|intro|outro)\s*[\])]?$/i.test(t)
+  }
+
+  function countSyllables(word: string): number {
+    const clean = word.toLowerCase().replace(/[^a-z]/g, '')
+    if (!clean) return 1
+    if (clean.length <= 3) return 1
+    const trimmed = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, '').replace(/^y/, '')
+    const matches = trimmed.match(/[aeiouy]{1,2}/g)
+    return Math.max(1, matches ? matches.length : 1)
+  }
+
+  function splitAdlibs(text: string): { mainText: string; adlibSegments: string[]; fullAdlib: boolean } {
+    const trimmed = text.trim()
+    if (!trimmed) return { mainText: '', adlibSegments: [], fullAdlib: false }
+
+    // Entire line wrapped in parentheses or brackets (e.g. "(Yeah, yeah, yeah)")
+    const wholeParen = trimmed.match(/^\(([^()]{2,})\)$/)
+    const wholeBracket = trimmed.match(/^\[([^\[\]]{2,})\]$/)
+    if (wholeParen || wholeBracket) {
+      const inner = (wholeParen?.[1] ?? wholeBracket?.[1] ?? '').trim()
+      if (inner && !isInstrumentalText(inner)) {
+        return { mainText: inner, adlibSegments: [], fullAdlib: true }
+      }
+    }
+
+    // Extract inline parenthetical backing vocals when there is also primary text
+    const adlibSegments: string[] = []
+    const stripped = trimmed
+      .replace(/\(([^()]{2,48})\)/g, (_m, inner: string) => {
+        const clean = inner.trim()
+        if (clean) adlibSegments.push(clean)
+        return ' '
+      })
+      .replace(/\s+/g, ' ')
+      .trim()
+
+    if (stripped.length >= 2 && adlibSegments.length > 0) {
+      return { mainText: stripped, adlibSegments, fullAdlib: false }
+    }
+    return { mainText: trimmed, adlibSegments: [], fullAdlib: false }
   }
 
   function buildClusters(words: TimedWord[], stacked: boolean): TimedWord[][] {
@@ -276,35 +344,72 @@
     let wry = 0
     let wrz = 0
 
+    // Pre-scan frequencies to detect repeated chorus / hook lines automatically
+    const chorusCounts = new Map<string, number>()
+    for (const line of src) {
+      if (isInstrumentalText(line.text)) continue
+      const key = normalizeChorusKey(line.text)
+      if (key.length >= 6) {
+        chorusCounts.set(key, (chorusCounts.get(key) ?? 0) + 1)
+      }
+    }
+
     for (let i = 0; i < src.length; i++) {
       const line = src[i]
       const nextAt = src[i + 1]?.at ?? (trackDuration > line.at ? trackDuration : line.at + 4)
       const rawSpan = Math.max(0.45, nextAt - line.at)
+      const isInstrumental = isInstrumentalText(line.text)
+      const chorusKey = isInstrumental ? '' : normalizeChorusKey(line.text)
+      const isChorus = !isInstrumental && chorusKey.length >= 6 && (chorusCounts.get(chorusKey) ?? 0) >= 2
+
+      const { mainText, adlibSegments, fullAdlib } = isInstrumental
+        ? { mainText: '♪', adlibSegments: [], fullAdlib: false }
+        : splitAdlibs(line.text)
 
       let rawWords: { text: string; at: number }[]
-      if (line.words && line.words.length > 0) {
+      let adlibs: AdlibCue[] = []
+      let vocalEndAt: number
+
+      if (line.words && line.words.length > 0 && !isInstrumental) {
         rawWords = line.words
+        const lastWordAt = rawWords[rawWords.length - 1].at
+        vocalEndAt = Math.min(nextAt, lastWordAt + 0.85)
       } else {
-        const parts = line.text.trim() ? line.text.trim().split(/\s+/) : ['♪']
+        const parts = mainText.trim() ? mainText.trim().split(/\s+/) : ['♪']
         const wordCount = parts.length
-        const weights = parts.map((w) => {
-          const clean = w.replace(/[^a-zA-Z0-9]/g, '')
-          const punctBonus = /[,.;!?]$/.test(w) ? 1.4 : 0
-          return Math.max(2, clean.length) + 1.4 + punctBonus
+        const syllables = parts.map((w) => countSyllables(w))
+        const totalSyllables = syllables.reduce((a, b) => a + b, 0)
+        const weights = parts.map((w, wi) => {
+          const punctPause = /[!?]$/.test(w) ? 1.8 : /[,;:]$/.test(w) ? 1.5 : /[-–—]$/.test(w) ? 1.3 : 0
+          return syllables[wi] * 1.4 + Math.min(3, w.length * 0.22) + 0.6 + punctPause
         })
         const totalWeight = weights.reduce((a, b) => a + b, 0)
-        const cappedSpan = Math.min(rawSpan, Math.max(1.2, wordCount * 0.42))
-        const activeSpan = Math.min(rawSpan * 0.9, cappedSpan)
+        const adlibReserve = adlibSegments.length > 0 ? Math.min(rawSpan * 0.24, 1.05) : 0
+        const naturalDur = Math.max(1.15, totalSyllables * 0.27 + wordCount * 0.12)
+        const activeSpan = Math.min(Math.max(0.4, rawSpan - adlibReserve) * 0.9, naturalDur)
+
         let acc = 0
         rawWords = parts.map((text, wi) => {
           const at = line.at + (totalWeight > 0 ? (acc / totalWeight) * activeSpan : 0)
           acc += weights[wi]
           return { text, at }
         })
+
+        if (adlibSegments.length > 0) {
+          const adlibStart = line.at + activeSpan * 0.86
+          const adlibStep = adlibSegments.length > 1 ? Math.min(0.65, Math.max(0.28, (nextAt - adlibStart) / adlibSegments.length)) : 0
+          adlibs = adlibSegments.map((text, ai) => ({
+            text,
+            at: Math.min(nextAt - 0.15, adlibStart + ai * adlibStep),
+          }))
+          vocalEndAt = Math.min(nextAt, adlibStart + adlibSegments.length * Math.max(0.55, adlibStep))
+        } else {
+          vocalEndAt = Math.min(nextAt, line.at + activeSpan + 0.65)
+        }
       }
 
       const wordCount = rawWords.length
-      const isPunchline = wordCount <= 2 && rawWords[0]?.text !== '♪'
+      const isPunchline = !isInstrumental && !fullAdlib && wordCount <= 2 && rawWords[0]?.text !== '♪'
       const isLongLine = wordCount >= 7
 
       const shotIdx = i % 4
@@ -331,10 +436,26 @@
         wry = 0
         wrz = 0
         shotScaleStart = shot === 'push' ? 0.93 : 1.06
-        shotScaleEnd = shot === 'push' ? 1.06 : 0.94
-        zCreep = shot === 'push' ? 120 : -85
-        driftX = (i % 2 === 0 ? 10 : -10)
+        shotScaleEnd = shot === 'push' ? (isChorus ? 1.09 : 1.06) : 0.94
+        zCreep = shot === 'push' ? (isChorus ? 140 : 120) : -85
+        driftX = i % 2 === 0 ? 10 : -10
         driftY = 0
+      } else if (preset === 'editorial') {
+        // Swiss editorial magazine glide: crisp level framing, calm vertical pacing
+        if (i > 0) {
+          wx += (i % 2 === 0 ? 1 : -1) * 90
+          wy += 450
+          wz += isChorus ? -220 : 140
+        }
+        shot = isChorus ? 'push' : 'drop'
+        wrx = 0
+        wry = 0
+        wrz = 0
+        shotScaleStart = isChorus ? 0.96 : 0.985
+        shotScaleEnd = isChorus ? 1.06 : 1.03
+        zCreep = isChorus ? 95 : 55
+        driftX = 0
+        driftY = -4
       } else if (preset === 'hyper') {
         // Dead-center safe-zone stacked slams with fast punch-zooms and controlled ±12deg tilt
         const tiltTable = [-11, 10, -8, 12]
@@ -343,45 +464,45 @@
           wy += 560
           wz += i % 2 === 0 ? -320 : 280
         }
-        shot = isPunchline ? 'punch' : 'tilt'
+        shot = isPunchline || isChorus ? 'punch' : 'tilt'
         wrx = i % 2 === 0 ? 3 : -3
-        wry = (i % 2 === 0 ? 5 : -5)
-        wrz = tiltTable[i % tiltTable.length]
-        shotScaleStart = 0.92
-        shotScaleEnd = isPunchline ? 1.16 : 1.1
-        zCreep = isPunchline ? 155 : 115
+        wry = i % 2 === 0 ? 5 : -5
+        wrz = fullAdlib ? 0 : tiltTable[i % tiltTable.length]
+        shotScaleStart = isChorus ? 0.9 : 0.93
+        shotScaleEnd = isPunchline || isChorus ? 1.16 : 1.09
+        zCreep = isPunchline || isChorus ? 160 : 110
         driftX = 0
         driftY = 0
       } else if (preset === 'glitch') {
         // Crisp step-cut cyber transitions with generous vertical separation so past lines never pile up
         if (i > 0) {
-          wx += (i % 2 === 0 ? 480 : -480)
+          wx += i % 2 === 0 ? 480 : -480
           wy += 460
           wz += i % 3 === 0 ? -260 : 180
         }
         shot = i % 2 === 0 ? 'whip' : 'push'
         wrx = 0
-        wry = (i % 2 === 0 ? -6 : 6)
-        wrz = (i % 3 === 0 ? -2.5 : i % 3 === 1 ? 2.2 : 0)
+        wry = i % 2 === 0 ? -6 : 6
+        wrz = i % 3 === 0 ? -2.5 : i % 3 === 1 ? 2.2 : 0
         shotScaleStart = 0.97
-        shotScaleEnd = 1.06
-        zCreep = 85
-        driftX = (i % 2 === 0 ? 10 : -10)
+        shotScaleEnd = isChorus ? 1.09 : 1.06
+        zCreep = isChorus ? 110 : 85
+        driftX = i % 2 === 0 ? 10 : -10
         driftY = 0
       } else {
-        // Kinetic (Default): energetic 3D camera whip-pans & drops with clear vertical spacing
+        // Kinetic (Default): energetic 3D camera whip-pans & drops with chorus/verse contrast
         if (i > 0) {
-          if (isPunchline) {
+          if (isPunchline || (isChorus && i % 2 === 0)) {
             shot = 'punch'
             wx += 180 * panDir
             wy += 520
             wz -= 340
             wrx = 2.5
             wry = 5 * panDir
-            wrz = -4.5 * panDir
-            shotScaleStart = 0.95
-            shotScaleEnd = 1.15
-            zCreep = 145
+            wrz = fullAdlib ? 0 : -4.5 * panDir
+            shotScaleStart = 0.94
+            shotScaleEnd = isChorus ? 1.16 : 1.13
+            zCreep = isChorus ? 155 : 135
             driftX = 8 * panDir
             driftY = -4
           } else if (isLongLine || shotIdx === 2) {
@@ -389,11 +510,11 @@
             wx += 160 * panDir
             wy += 480
             wz += 380
-            wrx = 3.5
+            wrx = 3.2
             wry = 3 * panDir
-            wrz = 1.8 * panDir
-            shotScaleStart = 1.08
-            shotScaleEnd = 0.93
+            wrz = fullAdlib ? 0 : 1.8 * panDir
+            shotScaleStart = 1.07
+            shotScaleEnd = 0.94
             zCreep = isLongLine ? -85 : -55
             driftX = -8 * panDir
             driftY = -4
@@ -404,10 +525,10 @@
             wz -= 320
             wrx = 2
             wry = 4 * panDir
-            wrz = -3.8
+            wrz = fullAdlib ? 0 : -3.4
             shotScaleStart = 0.95
-            shotScaleEnd = 1.09
-            zCreep = 110
+            shotScaleEnd = 1.08
+            zCreep = 105
             driftX = 10 * panDir
             driftY = -4
           } else if (shotIdx === 1) {
@@ -416,8 +537,8 @@
             wy += 440
             wz -= 60
             wrx = 0
-            wry = -11 * panDir
-            wrz = 2.2 * panDir
+            wry = -10 * panDir
+            wrz = fullAdlib ? 0 : 2.0 * panDir
             shotScaleStart = 0.98
             shotScaleEnd = 1.05
             zCreep = 80
@@ -428,52 +549,54 @@
             wx -= 140 * panDir
             wy += 560
             wz -= 160
-            wrx = -4.5
+            wrx = -4.2
             wry = 0
             wrz = 0
             shotScaleStart = 0.99
-            shotScaleEnd = 1.07
+            shotScaleEnd = 1.06
             zCreep = 95
             driftX = 0
             driftY = 10
           }
         } else {
-          shot = isPunchline ? 'punch' : 'push'
-          wrz = -3.0
+          shot = isPunchline || isChorus ? 'punch' : 'push'
+          wrz = fullAdlib ? 0 : -2.6
           shotScaleStart = 0.95
-          shotScaleEnd = isPunchline ? 1.14 : 1.08
-          zCreep = isPunchline ? 130 : 95
+          shotScaleEnd = isPunchline || isChorus ? 1.14 : 1.08
+          zCreep = isPunchline || isChorus ? 130 : 95
         }
       }
 
       const lineIcons =
-        preset === 'cinematic' || preset === 'glitch'
+        preset === 'cinematic' || preset === 'glitch' || preset === 'editorial' || fullAdlib || isInstrumental
           ? new Array(rawWords.length).fill(null)
           : assignLineIcons(rawWords.map((w) => w.text))
 
       let impactIdx = -1
-      let bestScore = -1
-      for (let wi = 0; wi < rawWords.length; wi++) {
-        const clean = rawWords[wi].text.toLowerCase().replace(/[^a-z0-9']/g, '')
-        if (clean.length < 3 && wordCount > 2) continue
-        const score =
-          clean.length +
-          (STOP_IMPACT.has(clean) ? -3 : 3.2) +
-          (lineIcons[wi] ? 1.5 : 0) +
-          (wi === rawWords.length - 1 ? 1.6 : 0)
-        if (score > bestScore) {
-          bestScore = score
-          impactIdx = wi
+      if (!fullAdlib && !isInstrumental) {
+        let bestScore = -1
+        for (let wi = 0; wi < rawWords.length; wi++) {
+          const clean = rawWords[wi].text.toLowerCase().replace(/[^a-z0-9']/g, '')
+          if (clean.length < 3 && wordCount > 2) continue
+          const score =
+            clean.length +
+            (STOP_IMPACT.has(clean) ? -3 : 3.2) +
+            (lineIcons[wi] ? 1.5 : 0) +
+            (wi === rawWords.length - 1 ? 1.6 : 0)
+          if (score > bestScore) {
+            bestScore = score
+            impactIdx = wi
+          }
         }
-      }
-      if (impactIdx < 0 && rawWords.length > 0 && rawWords[0].text !== '♪') {
-        impactIdx = rawWords.length - 1
+        if (impactIdx < 0 && rawWords.length > 0 && rawWords[0].text !== '♪') {
+          impactIdx = rawWords.length - 1
+        }
       }
 
       const layout: LayoutMode =
-        preset === 'hyper'
+        preset === 'hyper' && !fullAdlib
           ? 'stacked'
-          : preset === 'kinetic' && ((isPunchline && i % 2 === 1) || (wordCount === 3 && i % 4 === 3))
+          : preset === 'kinetic' && !fullAdlib && ((isPunchline && i % 2 === 1) || (isChorus && wordCount <= 4 && i % 2 === 0))
             ? 'stacked'
             : 'clusters'
 
@@ -481,17 +604,19 @@
       if (impactIdx >= 0) {
         if (preset === 'cinematic') {
           focalDeco = 'none'
+        } else if (preset === 'editorial') {
+          focalDeco = isChorus ? 'underline-arc' : i % 3 === 0 ? 'underline-double' : 'none'
         } else if (preset === 'glitch') {
           focalDeco = i % 2 === 0 ? 'brackets' : 'underline-double'
         } else if (preset === 'hyper') {
+          focalDeco = isChorus || i % 2 === 0 ? 'highlight' : 'brackets'
+        } else if (isPunchline || isChorus) {
           focalDeco = i % 2 === 0 ? 'highlight' : 'brackets'
-        } else if (isPunchline) {
-          focalDeco = i % 2 === 0 ? 'brackets' : 'highlight'
         } else {
           const mod = i % 5
-          if (mod === 0) focalDeco = 'highlight'
-          else if (mod === 1) focalDeco = 'underline-arc'
-          else if (mod === 2) focalDeco = 'underline-wave'
+          if (mod === 0) focalDeco = 'underline-arc'
+          else if (mod === 1) focalDeco = 'underline-wave'
+          else if (mod === 2) focalDeco = 'highlight'
           else if (mod === 3) focalDeco = 'brackets'
           else focalDeco = 'underline-double'
         }
@@ -500,19 +625,29 @@
       const timedWords: TimedWord[] = rawWords.map((w, wi) => {
         const clean = w.text.toLowerCase().replace(/[^a-z0-9']/g, '')
         const role: TimedWord['role'] =
-          wi === impactIdx ? 'impact' : MINOR_WORDS.has(clean) && rawWords.length > 2 ? 'minor' : 'normal'
+          fullAdlib
+            ? 'minor'
+            : wi === impactIdx
+              ? 'impact'
+              : MINOR_WORDS.has(clean) && rawWords.length > 2
+                ? 'minor'
+                : 'normal'
         const deco: WordDeco = wi === impactIdx ? focalDeco : 'none'
         const chars = [...w.text]
 
         let anim: WordAnim
         if (preset === 'cinematic') {
           anim = 'cinematic-wide'
+        } else if (preset === 'editorial') {
+          anim = role === 'impact' ? 'curtain-wipe' : 'mask'
         } else if (preset === 'glitch') {
           anim = 'glitch-slice'
         } else if (preset === 'hyper') {
           anim = role === 'impact' && chars.length <= 10 && i % 2 === 0 ? 'char-wave' : 'slam'
         } else {
-          if (role === 'impact' && deco !== 'highlight' && chars.length >= 4 && chars.length <= 12 && i % 2 === 1) {
+          if (role === 'impact' && isChorus && deco !== 'highlight' && i % 2 === 0) {
+            anim = 'curtain-wipe'
+          } else if (role === 'impact' && deco !== 'highlight' && chars.length >= 4 && chars.length <= 12 && i % 2 === 1) {
             anim = 'char-wave'
           } else if (role === 'impact') {
             anim = shotIdx === 0 || shotIdx === 2 ? 'slam' : 'flip'
@@ -531,7 +666,7 @@
         const hasBurst =
           preset === 'hyper'
             ? Boolean(role === 'impact' || icon || deco !== 'none')
-            : preset === 'kinetic' && Boolean(icon || deco === 'highlight' || deco === 'brackets')
+            : preset === 'kinetic' && Boolean(icon || deco === 'highlight' || deco === 'brackets' || (isChorus && role === 'impact'))
 
         return { text: w.text, chars, at: w.at, role, anim, deco, icon, hasBurst, wordIndex: wi }
       })
@@ -564,8 +699,15 @@
         index: i,
         at: line.at,
         endAt: nextAt,
+        vocalEndAt,
+        rawText: mainText,
+        isChorus,
+        isAdlibLine: fullAdlib,
+        isInstrumental,
+        impactIdx,
         flatWords: timedWords,
         clusters: buildClusters(timedWords, layout === 'stacked'),
+        adlibs,
         layout,
         ghostWord,
         pose,
@@ -776,11 +918,11 @@
             targetFy = clamp(wy * 0.22, -28, 28)
             targetOry = 0
             targetOrz = 0
-          } else if (curPreset === 'cinematic') {
+          } else if (curPreset === 'cinematic' || curPreset === 'editorial') {
             // Subtle dignified horizontal glide, zero erratic tilt
-            targetFx = clamp(wx * 0.14, -36, 36)
-            targetFy = clamp(wy * 0.1, -16, 16)
-            targetOry = -clamp(wx / 300, -1, 1) * 2.2
+            targetFx = clamp(wx * 0.12, -32, 32)
+            targetFy = clamp(wy * 0.08, -14, 14)
+            targetOry = curPreset === 'editorial' ? 0 : -clamp(wx / 300, -1, 1) * 2.2
             targetOrz = 0
           } else {
             const rad = (p.rz * Math.PI) / 180
@@ -828,26 +970,27 @@
         } else {
           if (active !== cam.lastActive) {
             if (active >= 0) {
+              const chorusMult = targetLine.isChorus ? 1.22 : 1.0
               cam.pulse = 1
-              cam.bgPulse = 1
-              if (curPreset === 'cinematic') {
-                cam.punch = 0.014
+              cam.bgPulse = targetLine.isChorus ? 1.15 : 0.95
+              if (curPreset === 'cinematic' || curPreset === 'editorial') {
+                cam.punch = (curPreset === 'editorial' ? 0.018 : 0.014) * chorusMult
                 cam.shake = 0
                 cam.blur = 0.35
               } else if (curPreset === 'hyper') {
-                cam.punch = 0.085
-                cam.shake = 1.0
+                cam.punch = 0.085 * chorusMult
+                cam.shake = targetLine.isAdlibLine ? 0.35 : 1.0
                 cam.shakePhase = 0
                 cam.blur = 1.9
               } else if (curPreset === 'glitch') {
-                cam.punch = 0.055
+                cam.punch = 0.055 * chorusMult
                 cam.shake = 1.0
                 cam.shakePhase = 0
                 cam.blur = 1.4
                 cam.glitch = 1.0
               } else {
-                cam.punch = p.shot === 'punch' ? 0.06 : 0.045
-                cam.shake = p.shot === 'punch' ? 0.78 : 0.55
+                cam.punch = (p.shot === 'punch' ? 0.06 : 0.042) * chorusMult
+                cam.shake = targetLine.isAdlibLine ? 0.2 : p.shot === 'punch' ? 0.78 : 0.52
                 cam.shakePhase = 0
                 cam.blur = p.shot === 'whip' ? 2.0 : p.shot === 'drop' || p.shot === 'punch' ? 1.5 : 1.0
               }
@@ -857,8 +1000,11 @@
           } else if (liveWordIdx !== cam.lastWordIdx) {
             if (liveWordIdx >= 0) {
               cam.pulse = Math.max(cam.pulse, curPreset === 'hyper' ? 0.62 : 0.42)
-              cam.bgPulse = Math.max(cam.bgPulse, 0.52)
-              cam.punch = Math.max(cam.punch, curPreset === 'cinematic' ? 0.005 : curPreset === 'hyper' ? 0.028 : 0.015)
+              cam.bgPulse = Math.max(cam.bgPulse, targetLine.isChorus ? 0.65 : 0.48)
+              cam.punch = Math.max(
+                cam.punch,
+                curPreset === 'cinematic' || curPreset === 'editorial' ? 0.005 : curPreset === 'hyper' ? 0.028 : 0.015,
+              )
               if (curPreset === 'glitch') {
                 cam.glitch = Math.max(cam.glitch, 0.58)
               }
@@ -866,9 +1012,9 @@
             cam.lastWordIdx = liveWordIdx
           }
 
-          const kPos = curPreset === 'cinematic' ? 24 : curPreset === 'hyper' ? 98 : 76
-          const zPos = curPreset === 'cinematic' ? 0.99 : curPreset === 'hyper' ? 0.86 : 0.9
-          const kRot = curPreset === 'cinematic' ? 22 : curPreset === 'hyper' ? 88 : 64
+          const kPos = curPreset === 'cinematic' ? 24 : curPreset === 'editorial' ? 34 : curPreset === 'hyper' ? 98 : 76
+          const zPos = curPreset === 'cinematic' || curPreset === 'editorial' ? 0.99 : curPreset === 'hyper' ? 0.86 : 0.9
+          const kRot = curPreset === 'cinematic' || curPreset === 'editorial' ? 22 : curPreset === 'hyper' ? 88 : 64
 
           ;[cam.x, cam.vx] = stepCritSpring(cam.x, cam.vx, tx, kPos, zPos, dt)
           ;[cam.y, cam.vy] = stepCritSpring(cam.y, cam.vy, ty, kPos, zPos, dt)
@@ -909,10 +1055,10 @@
         if (!player.paused && !player.loading && !player.buffering && !reducedMotion) {
           floatClock += dt
         }
-        const floatAmp = curPreset === 'cinematic' ? 0.45 : curPreset === 'hyper' ? 0.65 : 1.0
+        const floatAmp = curPreset === 'cinematic' ? 0.45 : curPreset === 'editorial' ? 0.32 : curPreset === 'hyper' ? 0.65 : 1.0
         const floatX = reducedMotion ? 0 : (Math.sin(floatClock * 0.78) * 5 + Math.cos(floatClock * 0.34) * 2.5) * floatAmp
         const floatY = reducedMotion ? 0 : Math.cos(floatClock * 0.62) * 4.2 * floatAmp
-        const floatRot = reducedMotion || curPreset === 'cinematic' ? 0 : Math.sin(floatClock * 0.48) * 0.55 * floatAmp
+        const floatRot = reducedMotion || curPreset === 'cinematic' || curPreset === 'editorial' ? 0 : Math.sin(floatClock * 0.48) * 0.55 * floatAmp
 
         // Glitch uses crisp step-quantized horizontal jitter; others use smooth damped micro-shake
         let shakeX = 0
@@ -957,6 +1103,50 @@
   const coverUrl = $derived(player.current ? img(player.current.cover ?? player.current.thumb, true) : undefined)
   const sparkSet = $derived(preset === 'hyper' ? HYPER_SPARKS : BURST_SPARKS)
 
+  // Intro & Instrumental Interlude stage state
+  const introState = $derived.by(() => {
+    if (active >= 0 || !prepared.length || !player.current) return null
+    const firstAt = prepared[0].at
+    const remaining = Math.max(0, firstAt - songTime)
+    const progress = firstAt > 0.2 ? clamp(songTime / firstAt, 0, 1) : 1
+    const firstText = !prepared[0].isInstrumental ? prepared[0].rawText : ''
+    return { remaining, progress, firstText, showPreview: remaining <= 2.2 && firstText.length > 0 }
+  })
+
+  const interludeState = $derived.by(() => {
+    if (active < 0 || !activeLine) return null
+    const nextLine = prepared[active + 1] ?? null
+    const endAt = nextLine ? nextLine.at : activeLine.endAt
+    const remaining = Math.max(0, endAt - songTime)
+
+    if (activeLine.isInstrumental) {
+      const span = Math.max(0.5, endAt - activeLine.at)
+      const progress = clamp((songTime - activeLine.at) / span, 0, 1)
+      const nextPreview = nextLine && !nextLine.isInstrumental ? nextLine.rawText : ''
+      return {
+        progress,
+        remaining,
+        nextPreview,
+        showPreview: remaining <= 2.2 && nextPreview.length > 0,
+      }
+    }
+
+    const totalGap = endAt - activeLine.at
+    const breakStart = activeLine.vocalEndAt + 1.35
+    if (totalGap >= 5.5 && songTime >= breakStart && remaining >= 1.2 && nextLine) {
+      const breakSpan = Math.max(1, endAt - breakStart)
+      const progress = clamp((songTime - breakStart) / breakSpan, 0, 1)
+      const nextPreview = !nextLine.isInstrumental ? nextLine.rawText : ''
+      return {
+        progress,
+        remaining,
+        nextPreview,
+        showPreview: remaining <= 2.2 && nextPreview.length > 0,
+      }
+    }
+    return null
+  })
+
   function linePoseTransform(p: LinePose): string {
     return `translate3d(${p.x}px, ${p.y}px, ${p.z}px) rotateX(${p.rx}deg) rotateY(${p.ry}deg) rotateZ(${p.rz}deg) translate3d(-50%, -50%, 0px)`
   }
@@ -985,20 +1175,28 @@
   role="region"
   aria-label="3D Kinetic Typography Lyrics"
 >
-  <!-- Ambient blurred album color wash with reactive word/line pulse -->
+  <!-- Living Fluid Mesh Gradient + whisper album art texture + reactive pulse -->
   <div class="stage-bg" aria-hidden="true">
+    <FluidMeshBg
+      palette={player.palette}
+      pulse={bgPulse}
+      isChorus={activeLine?.isChorus ?? false}
+      paused={player.paused || player.loading || player.buffering}
+      {preset}
+      {reducedMotion}
+    />
     {#if coverUrl}
       <img
         class="wash"
         src={coverUrl}
         alt=""
-        style:opacity={(0.4 + bgPulse * 0.15).toFixed(3)}
+        style:opacity={(0.14 + bgPulse * 0.06).toFixed(3)}
         style:transform="scale3d({(1 + bgPulse * 0.032).toFixed(4)}, {(1 + bgPulse * 0.032).toFixed(4)}, 1)"
       />
     {/if}
     <div
       class="pulse-glow"
-      style:opacity={(0.07 + bgPulse * 0.17).toFixed(3)}
+      style:opacity={(0.06 + bgPulse * (activeLine?.isChorus ? 0.22 : 0.15)).toFixed(3)}
       style:transform="scale3d({(0.95 + bgPulse * 0.14).toFixed(4)}, {(0.95 + bgPulse * 0.14).toFixed(4)}, 1)"
     ></div>
     <div class="wash-scrim"></div>
@@ -1043,8 +1241,8 @@
   <div class="stage-3d" style:filter={stageBlur > 0.14 ? `blur(${stageBlur.toFixed(2)}px)` : undefined}>
     <div class="camera-rig" style:transform={cameraRigTransform}>
       <div class="world" bind:this={worldEl} style:transform={worldTransform}>
-        <!-- 3D Parallax Geometric Shape Layer (suppressed in Cinematic for clean film look) -->
-        {#if preset !== 'cinematic'}
+        <!-- 3D Parallax Geometric Shape Layer (suppressed in Cinematic & Editorial for clean framing) -->
+        {#if preset !== 'cinematic' && preset !== 'editorial'}
           {#each visibleLines as item (item.index)}
             {@const rel = active < 0 ? (item.index === 0 ? 1 : 2) : item.index - active}
             {@const isActive = rel === 0}
@@ -1099,7 +1297,7 @@
         {/if}
 
         <!-- Oversized subtle background ghost word texture (0.028 opacity, deep Z) -->
-        {#if activeLine?.ghostWord && preset !== 'cinematic'}
+        {#if activeLine?.ghostWord && !interludeState && preset !== 'cinematic' && preset !== 'editorial'}
           {#key active}
             <div
               class="ghost-word"
@@ -1112,7 +1310,7 @@
         {/if}
 
         <!-- Line-Transition AE Motion Accents -->
-        {#if activeLine && !reducedMotion}
+        {#if activeLine && !activeLine.isInstrumental && !reducedMotion}
           {#key active}
             <div
               class="transition-accent-anchor"
@@ -1121,10 +1319,12 @@
             >
               {#if preset === 'cinematic'}
                 <div class="anamorphic-flare"></div>
+              {:else if preset === 'editorial'}
+                <div class="editorial-beam" class:chorus={activeLine.isChorus}></div>
               {:else}
-                <div class="shockwave-ring"></div>
+                <div class="shockwave-ring" class:chorus={activeLine.isChorus}></div>
                 <div class="accent-sweep-wrap" style:transform="rotate({activeLine.sweepAngle}deg)">
-                  <div class="accent-sweep-line"></div>
+                  <div class="accent-sweep-line" class:chorus={activeLine.isChorus}></div>
                 </div>
               {/if}
             </div>
@@ -1138,150 +1338,224 @@
           {@const isPast1 = rel === -1}
           {@const isPast2 = rel <= -2}
           {@const isNext = rel >= 1}
-          <div
-            class="world-line"
-            class:active={isActive}
-            class:past-1={isPast1}
-            class:past-2={isPast2}
-            class:next={isNext}
-            class:stacked={item.layout === 'stacked'}
-            class:align-left={item.pose.align === 'left'}
-            class:align-right={item.pose.align === 'right'}
-            data-li={item.index}
-            style:transform={linePoseTransform(item.pose)}
-          >
-            <div class="line-depth-shift">
-              {#if preset === 'glitch' && isActive}
-                <span class="glitch-tag" aria-hidden="true">
-                  // SYS_SYNC.{String(item.index + 1).padStart(2, '0')} [{fmtTime(item.at)}]
-                </span>
-              {/if}
+          {@const inInterlude = isActive && interludeState !== null}
+          {@const impactWord = item.impactIdx >= 0 ? item.flatWords[item.impactIdx] : null}
+          {@const impactRevealed = isActive && impactWord !== null && (impactWord.wordIndex === 0 || songTime + WORD_VISUAL_LEAD >= impactWord.at)}
+          {#if !item.isInstrumental}
+            <div
+              class="world-line"
+              class:active={isActive && !inInterlude}
+              class:in-interlude={inInterlude}
+              class:past-1={isPast1}
+              class:past-2={isPast2}
+              class:next={isNext}
+              class:chorus={item.isChorus}
+              class:adlib-line={item.isAdlibLine}
+              class:stacked={item.layout === 'stacked'}
+              class:align-left={item.pose.align === 'left'}
+              class:align-right={item.pose.align === 'right'}
+              data-li={item.index}
+              style:transform={linePoseTransform(item.pose)}
+            >
+              <div class="line-depth-shift">
+                {#if preset === 'glitch' && isActive && !inInterlude}
+                  <span class="glitch-tag" aria-hidden="true">
+                    // {item.isChorus ? 'CHORUS' : 'SYS_SYNC'}.{String(item.index + 1).padStart(2, '0')} [{fmtTime(item.at)}]
+                  </span>
+                {:else if preset === 'editorial' && isActive && !inInterlude}
+                  <div class="editorial-head" aria-hidden="true">
+                    <span class="ed-index">{String(item.index + 1).padStart(2, '0')} / {String(prepared.length).padStart(2, '0')}</span>
+                    {#if item.isChorus}
+                      <span class="ed-badge">CHORUS</span>
+                    {:else if item.isAdlibLine}
+                      <span class="ed-badge muted">ECHO</span>
+                    {/if}
+                  </div>
+                  <div class="editorial-rule top" aria-hidden="true"></div>
+                {/if}
 
-              {#each item.clusters as cluster, ci (ci)}
-                <div class="cluster">
-                  {#each cluster as w (w.wordIndex)}
-                    {@const isPast = isPast1 || isPast2}
-                    {@const revealed = isActive && (w.wordIndex === 0 || songTime + WORD_VISUAL_LEAD >= w.at)}
-                    {@const showDeco = revealed || isPast}
-                    <span
-                      class="word-slot"
-                      class:slot-hl={w.deco === 'highlight'}
-                      class:slot-brackets={w.deco === 'brackets'}
-                      data-wi={w.wordIndex}
-                    >
-                      {#if w.deco === 'highlight'}
-                        <span
-                          class="hl-bg"
-                          class:animate={revealed}
-                          class:settled={isPast}
-                          aria-hidden="true"
-                        ></span>
-                      {/if}
-
-                      {#if w.deco === 'brackets'}
-                        <span class="bracket left" class:animate={revealed} class:settled={isPast} aria-hidden="true"></span>
-                        <span class="bracket right" class:animate={revealed} class:settled={isPast} aria-hidden="true"></span>
-                      {/if}
-
-                      <span class="word-clip" class:mask-wrap={w.anim === 'mask' || w.anim === 'char-wave'}>
-                        {#if w.anim === 'char-wave'}
+                {#each item.clusters as cluster, ci (ci)}
+                  <div class="cluster">
+                    {#each cluster as w (w.wordIndex)}
+                      {@const isPast = isPast1 || isPast2}
+                      {@const revealed = isActive && (w.wordIndex === 0 || songTime + WORD_VISUAL_LEAD >= w.at)}
+                      {@const showDeco = revealed || isPast}
+                      {@const recoilLeft = impactRevealed && !isPast && item.impactIdx >= 0 && w.wordIndex === item.impactIdx - 1}
+                      {@const recoilRight = impactRevealed && !isPast && item.impactIdx >= 0 && w.wordIndex === item.impactIdx + 1}
+                      <span
+                        class="word-slot"
+                        class:slot-hl={w.deco === 'highlight'}
+                        class:slot-brackets={w.deco === 'brackets'}
+                        class:recoil-left={recoilLeft}
+                        class:recoil-right={recoilRight}
+                        data-wi={w.wordIndex}
+                      >
+                        {#if w.deco === 'highlight'}
                           <span
-                            class="word role-{w.role} anim-char-wave"
-                            class:past-word={isPast}
-                            class:revealed
-                            class:glow={isActive && revealed && w.deco !== 'highlight'}
-                            class:hl-ink={w.deco === 'highlight' && showDeco}
+                            class="hl-bg"
+                            class:animate={revealed}
+                            class:settled={isPast}
+                            aria-hidden="true"
+                          ></span>
+                        {/if}
+
+                        {#if w.deco === 'brackets'}
+                          <span class="bracket left" class:animate={revealed} class:settled={isPast} aria-hidden="true"></span>
+                          <span class="bracket right" class:animate={revealed} class:settled={isPast} aria-hidden="true"></span>
+                        {/if}
+
+                        {#if w.anim === 'curtain-wipe' && revealed && !isPast && !reducedMotion}
+                          <span class="curtain-bar" aria-hidden="true"></span>
+                        {/if}
+
+                        <span class="word-clip" class:mask-wrap={w.anim === 'mask' || w.anim === 'char-wave'}>
+                          {#if w.anim === 'char-wave'}
+                            <span
+                              class="word role-{w.role} anim-char-wave"
+                              class:past-word={isPast}
+                              class:revealed
+                              class:glow={isActive && revealed && w.deco !== 'highlight'}
+                              class:hl-ink={w.deco === 'highlight' && showDeco}
+                              class:serif-accent={preset === 'kinetic' && w.role === 'impact' && (w.deco === 'underline-arc' || w.deco === 'underline-wave' || w.deco === 'underline-double')}
+                            >
+                              {#each w.chars as ch, k (k)}
+                                <span class="ch-mask">
+                                  <span
+                                    class="ch"
+                                    class:revealed
+                                    class:past-ch={isPast}
+                                    style:animation-delay="{k * 25}ms"
+                                  >{ch}</span>
+                                </span>
+                              {/each}
+                            </span>
+                          {:else}
+                            <span
+                              class="word role-{w.role} anim-{w.anim}"
+                              class:past-word={isPast}
+                              class:revealed
+                              class:glow={isActive && revealed && w.deco !== 'highlight'}
+                              class:hl-ink={w.deco === 'highlight' && showDeco}
+                              class:serif-accent={preset === 'kinetic' && w.role === 'impact' && (w.deco === 'underline-arc' || w.deco === 'underline-wave' || w.deco === 'underline-double')}
+                            >
+                              {w.text}
+                            </span>
+                          {/if}
+                        </span>
+
+                        {#if w.deco === 'underline-arc' || w.deco === 'underline-wave' || w.deco === 'underline-double'}
+                          <svg
+                            class="word-ul ul-{w.deco}"
+                            class:animate={revealed}
+                            class:settled={isPast}
+                            viewBox="0 0 100 16"
+                            preserveAspectRatio="none"
+                            fill="none"
+                            aria-hidden="true"
                           >
-                            {#each w.chars as ch, k (k)}
-                              <span class="ch-mask">
-                                <span
-                                  class="ch"
-                                  class:revealed
-                                  class:past-ch={isPast}
-                                  style:animation-delay="{k * 25}ms"
-                                >{ch}</span>
-                              </span>
-                            {/each}
+                            {#if w.deco === 'underline-arc'}
+                              <path class="ul-path" pathLength="100" d="M 2 12 Q 50 2 98 11" />
+                            {:else if w.deco === 'underline-wave'}
+                              <path class="ul-path" pathLength="100" d="M 2 9 Q 12 2 22 9 T 42 9 T 62 9 T 82 9 T 98 8" />
+                            {:else}
+                              <path class="ul-path" pathLength="100" d="M 2 5.5 Q 50 2.5 98 5.5" />
+                              <path class="ul-path ul-path-2" pathLength="100" d="M 10 12.5 Q 52 9.5 92 12" />
+                            {/if}
+                          </svg>
+                        {/if}
+
+                        {#if w.icon}
+                          <span
+                            class="semantic-badge"
+                            class:animate={revealed}
+                            class:settled={isPast}
+                            style:--icon-color={w.icon.color}
+                            aria-hidden="true"
+                          >
+                            <span class="semantic-float" class:floating={revealed && !player.paused && !player.loading && !player.buffering}>
+                              <svg class="semantic-svg" viewBox="0 0 24 24" width="24" height="24">
+                                {@html w.icon.svg}
+                              </svg>
+                            </span>
                           </span>
-                        {:else}
-                          <span
-                            class="word role-{w.role} anim-{w.anim}"
-                            class:past-word={isPast}
-                            class:revealed
-                            class:glow={isActive && revealed && w.deco !== 'highlight'}
-                            class:hl-ink={w.deco === 'highlight' && showDeco}
-                          >
-                            {w.text}
+                        {/if}
+
+                        {#if w.hasBurst && revealed && !isPast && !reducedMotion}
+                          <span class="word-burst" aria-hidden="true">
+                            {#each sparkSet as sp (sp.id)}
+                              <span
+                                class="spark"
+                                class:diamond={sp.diamond}
+                                style:--bx="{sp.bx}px"
+                                style:--by="{sp.by}px"
+                                style:--sd="{sp.delay}ms"
+                                style:--sc={w.icon ? w.icon.color : 'var(--cover-accent, var(--accent))'}
+                              ></span>
+                            {/each}
                           </span>
                         {/if}
                       </span>
+                    {/each}
+                  </div>
+                {/each}
 
-                      {#if w.deco === 'underline-arc' || w.deco === 'underline-wave' || w.deco === 'underline-double'}
-                        <svg
-                          class="word-ul ul-{w.deco}"
-                          class:animate={revealed}
-                          class:settled={isPast}
-                          viewBox="0 0 100 16"
-                          preserveAspectRatio="none"
-                          fill="none"
-                          aria-hidden="true"
-                        >
-                          {#if w.deco === 'underline-arc'}
-                            <path class="ul-path" pathLength="100" d="M 2 12 Q 50 2 98 11" />
-                          {:else if w.deco === 'underline-wave'}
-                            <path class="ul-path" pathLength="100" d="M 2 9 Q 12 2 22 9 T 42 9 T 62 9 T 82 9 T 98 8" />
-                          {:else}
-                            <path class="ul-path" pathLength="100" d="M 2 5.5 Q 50 2.5 98 5.5" />
-                            <path class="ul-path ul-path-2" pathLength="100" d="M 10 12.5 Q 52 9.5 92 12" />
-                          {/if}
-                        </svg>
-                      {/if}
+                {#if item.adlibs.length > 0}
+                  <div class="adlib-layer" aria-hidden="true">
+                    {#each item.adlibs as ad, ai (ai)}
+                      {@const adVisible = (isActive && songTime + WORD_VISUAL_LEAD >= ad.at) || isPast1 || isPast2}
+                      <span class="adlib-echo" class:visible={adVisible}>
+                        ({ad.text})
+                      </span>
+                    {/each}
+                  </div>
+                {/if}
 
-                      {#if w.icon}
-                        <span
-                          class="semantic-badge"
-                          class:animate={revealed}
-                          class:settled={isPast}
-                          style:--icon-color={w.icon.color}
-                          aria-hidden="true"
-                        >
-                          <span class="semantic-float" class:floating={revealed && !player.paused && !player.loading && !player.buffering}>
-                            <svg class="semantic-svg" viewBox="0 0 24 24" width="24" height="24">
-                              {@html w.icon.svg}
-                            </svg>
-                          </span>
-                        </span>
-                      {/if}
-
-                      {#if w.hasBurst && revealed && !isPast && !reducedMotion}
-                        <span class="word-burst" aria-hidden="true">
-                          {#each sparkSet as sp (sp.id)}
-                            <span
-                              class="spark"
-                              class:diamond={sp.diamond}
-                              style:--bx="{sp.bx}px"
-                              style:--by="{sp.by}px"
-                              style:--sd="{sp.delay}ms"
-                              style:--sc={w.icon ? w.icon.color : 'var(--cover-accent, var(--accent))'}
-                            ></span>
-                          {/each}
-                        </span>
-                      {/if}
-                    </span>
-                  {/each}
-                </div>
-              {/each}
+                {#if preset === 'editorial' && isActive && !inInterlude}
+                  <div class="editorial-rule bottom" aria-hidden="true"></div>
+                {/if}
+              </div>
             </div>
-          </div>
+          {/if}
         {/each}
       </div>
     </div>
   </div>
 
-  {#if active < 0 && player.current}
-    <div class="intro-cue" aria-hidden="true">
-      <span class="intro-tag">Intro</span>
-      <span class="intro-title">{player.current.title}</span>
+  <!-- Editorial Intro Card -->
+  {#if introState && player.current}
+    <div class="interlude-overlay intro" class:fullscreen aria-hidden="true">
+      <span class="il-eyebrow">
+        {preset === 'glitch' ? '// INTRO_SEQ' : 'NOW PLAYING · INTRO'}
+      </span>
+      <span class="il-title">{player.current.title}</span>
+      <span class="il-artist">{artistLine(player.current)}</span>
+      <div class="il-dots" class:paused={player.paused}>
+        <span class="il-dot" class:lit={introState.progress >= 0.12}></span>
+        <span class="il-dot" class:lit={introState.progress >= 0.48}></span>
+        <span class="il-dot" class:lit={introState.progress >= 0.8}></span>
+      </div>
+      <div class="il-bar">
+        <div class="il-bar-fill" style:width="{(introState.progress * 100).toFixed(1)}%"></div>
+      </div>
+      {#if introState.showPreview}
+        <span class="il-next">{introState.firstText}</span>
+      {:else if introState.remaining >= 1.5}
+        <span class="il-count">Lyrics in {Math.ceil(introState.remaining)}s</span>
+      {/if}
+    </div>
+  {:else if interludeState}
+    <!-- Instrumental Interlude Stage -->
+    <div class="interlude-overlay break" class:fullscreen aria-hidden="true">
+      <div class="il-dots large" class:paused={player.paused}>
+        <span class="il-dot" class:lit={interludeState.progress >= 0.15}></span>
+        <span class="il-dot" class:lit={interludeState.progress >= 0.5}></span>
+        <span class="il-dot" class:lit={interludeState.progress >= 0.82}></span>
+      </div>
+      {#if interludeState.showPreview}
+        <span class="il-next">{interludeState.nextPreview}</span>
+      {:else}
+        <span class="il-count">{preset === 'glitch' ? '// INSTRUMENTAL' : 'Instrumental'}</span>
+      {/if}
     </div>
   {/if}
 
@@ -1340,7 +1614,7 @@
   .wash-scrim {
     position: absolute;
     inset: 0;
-    background: radial-gradient(circle at 50% 48%, rgba(9, 9, 13, 0.54) 0%, rgba(6, 6, 9, 0.92) 100%);
+    background: radial-gradient(circle at 50% 48%, rgba(7, 7, 11, 0.28) 0%, rgba(5, 5, 8, 0.78) 100%);
   }
 
   /* Glitch CRT scanlines */
@@ -1618,6 +1892,43 @@
     100% { opacity: 0; transform-origin: right center; transform: scaleX(0); }
   }
 
+  .shockwave-ring.chorus {
+    border-width: 2.2px;
+    width: clamp(260px, 40vw, 490px);
+    height: clamp(260px, 40vw, 490px);
+    box-shadow: 0 0 28px color-mix(in srgb, var(--cover-accent, var(--accent)) 45%, transparent);
+  }
+
+  .accent-sweep-line.chorus {
+    height: 2.2px;
+    box-shadow: 0 0 18px color-mix(in srgb, var(--cover-accent, var(--accent)) 55%, transparent);
+  }
+
+  .editorial-beam {
+    position: absolute;
+    width: min(74vw, 760px);
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--cover-accent, var(--accent)) 65%, #f5efe6) 50%,
+      transparent 100%
+    );
+    will-change: transform, opacity;
+    animation: ae-editorial-beam 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .editorial-beam.chorus {
+    height: 1.5px;
+    box-shadow: 0 0 22px 2px color-mix(in srgb, var(--cover-accent, var(--accent)) 45%, transparent);
+  }
+
+  @keyframes ae-editorial-beam {
+    0% { opacity: 0; transform: scaleX(0.1); }
+    35% { opacity: 0.75; transform: scaleX(1); }
+    100% { opacity: 0; transform: scaleX(1.18); }
+  }
+
   .anamorphic-flare {
     position: absolute;
     width: min(84vw, 980px);
@@ -1685,6 +1996,32 @@
 
   .world-line.active .line-depth-shift {
     transform: translate3d(0, 0, 0);
+  }
+
+  .world-line.in-interlude {
+    opacity: 0.12;
+    filter: blur(7px);
+  }
+
+  .world-line.in-interlude .line-depth-shift {
+    transform: translate3d(0, -110px, -140px);
+  }
+
+  .world-line.adlib-line {
+    font-size: clamp(22px, 2.8vw, 38px);
+    font-style: italic;
+    letter-spacing: 0.01em;
+    color: color-mix(in srgb, var(--cover-accent, var(--accent)) 28%, #f4f4f6);
+  }
+
+  .fullscreen .world-line.adlib-line {
+    font-size: clamp(26px, 3.2vw, 46px);
+  }
+
+  .world-line.chorus .word.glow {
+    text-shadow:
+      0 0 24px color-mix(in srgb, var(--cover-accent, var(--accent)) 56%, transparent),
+      0 0 58px color-mix(in srgb, var(--cover-accent, var(--accent)) 28%, transparent);
   }
 
   .world-line.past-1 {
@@ -1758,16 +2095,17 @@
     text-shadow: -1px 0 rgba(255, 36, 94, 0.75), 1px 0 rgba(0, 240, 255, 0.75);
   }
 
-  /* 2. CINEMATIC: Airy light weight, wide 0.14em tracking, refined film subtitle scale */
+  /* 2. CINEMATIC: Refined high-contrast serif display, airy light weight, wide 0.14em tracking */
   .preset-cinematic .world-line {
-    font-size: clamp(26px, 3.3vw, 46px);
+    font-family: 'Georgia', 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', serif;
+    font-size: clamp(26px, 3.4vw, 48px);
     letter-spacing: 0.14em;
     line-height: 1.32;
     text-transform: uppercase;
   }
 
   .fullscreen.preset-cinematic .world-line {
-    font-size: clamp(30px, 3.8vw, 54px);
+    font-size: clamp(32px, 3.9vw, 56px);
   }
 
   .preset-cinematic .word {
@@ -1776,30 +2114,129 @@
 
   .preset-cinematic .word.role-minor {
     font-size: 0.88em;
-    font-weight: 300;
+    font-weight: 400;
     color: rgba(244, 244, 246, 0.78);
   }
 
   .preset-cinematic .word.role-impact {
-    font-size: 1.08em;
+    font-size: 1.1em;
     font-weight: 600;
-    font-style: normal;
+    font-style: italic;
     letter-spacing: 0.16em;
   }
 
-  /* 3. HYPER: Heavy bold uppercase stacked slams, tight negative tracking */
+  /* 3. HYPER: Ultra-bold condensed uppercase stacked slams, tight negative tracking */
   .preset-hyper .world-line {
-    font-size: clamp(32px, 4.3vw, 60px);
-    letter-spacing: -0.04em;
+    font-family: 'Plus Jakarta Sans Variable', system-ui, sans-serif;
+    font-stretch: condensed;
+    font-size: clamp(34px, 4.5vw, 64px);
+    letter-spacing: -0.045em;
   }
 
   .fullscreen.preset-hyper .world-line {
-    font-size: clamp(40px, 5.1vw, 76px);
+    font-size: clamp(42px, 5.3vw, 80px);
     max-width: min(72vw, 900px);
   }
 
   .preset-hyper .word {
     font-weight: 900;
+  }
+
+  /* 4. EDITORIAL: Swiss magazine serif + architectural hairlines + curtain wipes */
+  .preset-editorial .world-line {
+    font-family: 'Georgia', 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', serif;
+    font-size: clamp(30px, 4vw, 56px);
+    letter-spacing: -0.015em;
+    line-height: 1.18;
+    color: #f6f1e9;
+  }
+
+  .fullscreen.preset-editorial .world-line {
+    font-size: clamp(38px, 4.8vw, 70px);
+    max-width: min(74vw, 960px);
+  }
+
+  .preset-editorial .word {
+    font-weight: 400;
+  }
+
+  .preset-editorial .word.role-minor {
+    font-size: 0.86em;
+    font-weight: 400;
+    color: rgba(246, 241, 233, 0.72);
+  }
+
+  .preset-editorial .word.role-impact {
+    font-size: 1.16em;
+    font-weight: 400;
+    font-style: italic;
+    letter-spacing: -0.01em;
+    color: color-mix(in srgb, var(--cover-accent, var(--accent)) 45%, #fff7eb);
+  }
+
+  .editorial-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 4px;
+    font-family: 'Plus Jakarta Sans Variable', system-ui, sans-serif;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: rgba(246, 241, 233, 0.56);
+    animation: ed-meta-in 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .ed-index {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ed-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    letter-spacing: 0.14em;
+    color: #0e0e11;
+    background: color-mix(in srgb, var(--cover-accent, var(--accent)) 75%, #f6f1e9);
+  }
+
+  .ed-badge.muted {
+    color: rgba(246, 241, 233, 0.78);
+    background: rgba(246, 241, 233, 0.12);
+  }
+
+  .editorial-rule {
+    width: min(44vw, 380px);
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(246, 241, 233, 0.32) 22%,
+      rgba(246, 241, 233, 0.32) 78%,
+      transparent 100%
+    );
+    transform-origin: center center;
+    animation: ed-rule-grow 0.45s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .editorial-rule.top {
+    margin-bottom: 8px;
+  }
+
+  .editorial-rule.bottom {
+    margin-top: 10px;
+    animation-delay: 0.08s;
+  }
+
+  @keyframes ed-meta-in {
+    from { opacity: 0; transform: translate3d(0, -6px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes ed-rule-grow {
+    from { opacity: 0; transform: scaleX(0); }
+    to { opacity: 1; transform: scaleX(1); }
   }
 
   .cluster {
@@ -1826,6 +2263,50 @@
 
   .word-slot.slot-brackets {
     padding: 0 0.34em 0 0.28em;
+  }
+
+  /* Physical neighbor recoil when an impact word lands */
+  .word-slot.recoil-left {
+    animation: ae-recoil-left 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .word-slot.recoil-right {
+    animation: ae-recoil-right 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @keyframes ae-recoil-left {
+    0% { transform: translate3d(0, 0, 0); }
+    32% { transform: translate3d(-6px, 0, 0); }
+    100% { transform: translate3d(0, 0, 0); }
+  }
+
+  @keyframes ae-recoil-right {
+    0% { transform: translate3d(0, 0, 0); }
+    32% { transform: translate3d(6px, 0, 0); }
+    100% { transform: translate3d(0, 0, 0); }
+  }
+
+  /* Leading accent curtain bar for curtain-wipe reveals */
+  .curtain-bar {
+    position: absolute;
+    left: 0;
+    top: 4%;
+    bottom: 4%;
+    width: 3px;
+    border-radius: 999px;
+    z-index: 4;
+    pointer-events: none;
+    background: var(--cover-accent, var(--accent));
+    box-shadow: 0 0 12px var(--cover-accent, var(--accent));
+    will-change: left, opacity, transform;
+    animation: ae-curtain-bar 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes ae-curtain-bar {
+    0% { left: 0%; opacity: 0.95; transform: scaleY(0.45); }
+    30% { opacity: 1; transform: scaleY(1); }
+    85% { left: 100%; opacity: 0.85; transform: scaleY(0.9); }
+    100% { left: 104%; opacity: 0; transform: scaleY(0.2); }
   }
 
   .word-clip {
@@ -1898,6 +2379,13 @@
     color: #ffffff;
   }
 
+  .word.serif-accent {
+    font-family: 'Georgia', 'Iowan Old Style', 'Palatino Linotype', serif;
+    font-weight: 700;
+    font-style: italic;
+    letter-spacing: -0.015em;
+  }
+
   .word.hl-ink {
     color: #0b0b0f;
     text-shadow: none;
@@ -1929,6 +2417,26 @@
 
   .word.revealed.anim-cinematic-wide {
     animation: ae-cinematic-wide 0.38s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  .word.revealed.anim-curtain-wipe {
+    animation: ae-curtain-wipe 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  }
+
+  @keyframes ae-curtain-wipe {
+    0% {
+      opacity: 0.2;
+      clip-path: inset(0 100% 0 0);
+      transform: translate3d(-10px, 0, 0);
+    }
+    25% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 1;
+      clip-path: inset(0 0 0 0);
+      transform: translate3d(0, 0, 0);
+    }
   }
 
   @keyframes ae-mask-up {
@@ -2191,33 +2699,178 @@
     100% { opacity: 0; transform: translate3d(var(--bx, 24px), var(--by, -24px), 0) rotate(135deg) scale(0.1); }
   }
 
-  .intro-cue {
+  /* Inline Backing Vocal / Ad-Lib Echo Layer */
+  .adlib-layer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 0.16em;
+    transform: translate3d(0, 0, -24px);
+    transform-style: preserve-3d;
+  }
+
+  .adlib-echo {
+    font-family: 'Georgia', 'Iowan Old Style', serif;
+    font-size: 0.44em;
+    font-weight: 500;
+    font-style: italic;
+    letter-spacing: 0.03em;
+    color: color-mix(in srgb, var(--cover-accent, var(--accent)) 42%, rgba(255, 255, 255, 0.88));
+    text-shadow: 0 0 18px color-mix(in srgb, var(--cover-accent, var(--accent)) 36%, transparent);
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.94);
+    transition:
+      opacity 0.36s cubic-bezier(0.16, 1, 0.3, 1),
+      transform 0.36s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .adlib-echo.visible {
+    opacity: 0.82;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  /* Editorial Intro & Instrumental Interlude Overlay */
+  .interlude-overlay {
     position: absolute;
     left: 50%;
     top: 46%;
     transform: translate(-50%, -50%);
-    z-index: 3;
+    z-index: 4;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
+    max-width: min(76vw, 680px);
     text-align: center;
     pointer-events: none;
+    animation: il-fade-in 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
-  .intro-tag {
+  .interlude-overlay.fullscreen {
+    top: 44%;
+  }
+
+  @keyframes il-fade-in {
+    from { opacity: 0; transform: translate(-50%, calc(-50% + 10px)); }
+    to { opacity: 1; transform: translate(-50%, -50%); }
+  }
+
+  .il-eyebrow {
     font-size: 11px;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.14em;
-    color: var(--accent);
+    letter-spacing: 0.16em;
+    color: var(--cover-accent, var(--accent));
   }
 
-  .intro-title {
-    font-size: clamp(20px, 2.4vw, 30px);
+  .il-title {
+    font-size: clamp(24px, 3vw, 40px);
     font-weight: 800;
-    color: rgba(255, 255, 255, 0.85);
+    line-height: 1.15;
     letter-spacing: -0.025em;
+    color: rgba(255, 255, 255, 0.94);
+    text-shadow: 0 4px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  .preset-editorial .il-title,
+  .preset-cinematic .il-title {
+    font-family: 'Georgia', 'Iowan Old Style', serif;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+  }
+
+  .il-artist {
+    font-size: clamp(13px, 1.3vw, 17px);
+    font-weight: 600;
+    color: rgba(244, 244, 246, 0.65);
+  }
+
+  .il-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 6px;
+  }
+
+  .il-dots.large {
+    gap: 14px;
+  }
+
+  .il-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.24);
+    transition: background-color 0.32s ease, transform 0.32s ease, box-shadow 0.32s ease;
+    animation: il-dot-breathe 1.6s ease-in-out infinite;
+  }
+
+  .il-dots.large .il-dot {
+    width: 12px;
+    height: 12px;
+  }
+
+  .il-dot:nth-child(2) {
+    animation-delay: 0.24s;
+  }
+
+  .il-dot:nth-child(3) {
+    animation-delay: 0.48s;
+  }
+
+  .il-dot.lit {
+    background: var(--cover-accent, var(--accent));
+    box-shadow: 0 0 14px color-mix(in srgb, var(--cover-accent, var(--accent)) 75%, transparent);
+    transform: scale(1.18);
+  }
+
+  .il-dots.paused .il-dot {
+    animation-play-state: paused;
+  }
+
+  @keyframes il-dot-breathe {
+    0%, 100% { opacity: 0.52; transform: scale(0.88); }
+    50% { opacity: 1; transform: scale(1.16); }
+  }
+
+  .il-bar {
+    width: min(190px, 44vw);
+    height: 2.5px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.14);
+    overflow: hidden;
+    margin-top: 2px;
+  }
+
+  .il-bar-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--cover-accent, var(--accent));
+    transition: width 0.12s linear;
+  }
+
+  .il-count {
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(244, 244, 246, 0.46);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .il-next {
+    margin-top: 4px;
+    font-size: clamp(14px, 1.5vw, 19px);
+    font-weight: 600;
+    color: rgba(244, 244, 246, 0.62);
+    max-width: 560px;
+    animation: il-next-in 0.35s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  @keyframes il-next-in {
+    from { opacity: 0; transform: translate3d(0, 6px, 0); }
+    to { opacity: 1; transform: translate3d(0, 0, 0); }
   }
 
   .source-tag {
@@ -2238,6 +2891,13 @@
     .shockwave-ring,
     .accent-sweep-line,
     .anamorphic-flare,
+    .editorial-beam,
+    .editorial-head,
+    .editorial-rule,
+    .curtain-bar,
+    .word-slot.recoil-left,
+    .word-slot.recoil-right,
+    .il-dot,
     .ghost-drift,
     .semantic-float.floating,
     .spark {
@@ -2249,6 +2909,7 @@
     .word.revealed.anim-flip,
     .word.revealed.anim-glitch-slice,
     .word.revealed.anim-cinematic-wide,
+    .word.revealed.anim-curtain-wipe,
     .ch.revealed {
       animation: none;
       opacity: 1;

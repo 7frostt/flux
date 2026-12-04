@@ -1,23 +1,72 @@
 //! Discord Rich Presence integration for desktop Flux.
 //!
 //! Stores a persistent `DiscordIpcClient` inside Tauri managed state (`DiscordRpc`),
-//! validates the Discord handshake response (catching invalid Client IDs instead of silently
-//! dropping them), uses `ActivityType::Listening`, and reports live connection status to Settings.
+//! validates the Discord handshake response, supports full presence customization
+//! (`show_when_paused`, `hide_details`, `status_display_type`, timestamps, artwork,
+//! YouTube Music button, and custom Client ID), and reports live connection status.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
+use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use hum_core::engine::Update;
 use hum_core::{Engine, Track};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter};
 
 /// Built-in Flux Discord Application ID (public client ID, safe to ship for zero-setup RPC).
 pub const DEFAULT_DISCORD_CLIENT_ID: &str = "1578291427882831994";
 
 const RECONNECT_COOLDOWN: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscordConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub show_when_paused: bool,
+    #[serde(default)]
+    pub hide_details: bool,
+    /// "name" (0: App Name) | "state" (1: Line 2 Artist, default) | "details" (2: Line 1 Track Title)
+    #[serde(default = "default_status_display")]
+    pub status_display: String,
+    #[serde(default)]
+    pub custom_client_id: String,
+    #[serde(default)]
+    pub custom_app_name: String,
+    #[serde(default = "default_true")]
+    pub show_timestamps: bool,
+    #[serde(default = "default_true")]
+    pub show_artwork: bool,
+    #[serde(default = "default_true")]
+    pub show_button: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_status_display() -> String {
+    "state".to_string()
+}
+
+impl Default for DiscordConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_when_paused: true,
+            hide_details: false,
+            status_display: default_status_display(),
+            custom_client_id: String::new(),
+            custom_app_name: String::new(),
+            show_timestamps: true,
+            show_artwork: true,
+            show_button: true,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct DiscordStatus {
@@ -40,11 +89,11 @@ struct ClientHolder {
     connected: bool,
     connected_id: String,
     last_attempt: Option<Instant>,
+    nonce_seq: u64,
 }
 
 pub struct DiscordRpc {
-    enabled: Arc<AtomicBool>,
-    client_id: Mutex<String>,
+    config: Mutex<DiscordConfig>,
     holder: Mutex<ClientHolder>,
     status: Mutex<DiscordStatus>,
     notify: tokio::sync::Notify,
@@ -53,28 +102,16 @@ pub struct DiscordRpc {
 
 impl DiscordRpc {
     pub fn spawn(app: AppHandle, engine: Engine) -> Arc<Self> {
-        let initial_id = std::env::var("FLUX_DISCORD_CLIENT_ID")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_DISCORD_CLIENT_ID.to_string());
-
-        let initial_status = if initial_id.is_empty() {
-            DiscordStatus::new("needs_id", "Client ID required (add in Settings)")
-        } else {
-            DiscordStatus::new("disconnected", "Waiting for Discord")
-        };
-
         let rpc = Arc::new(Self {
-            enabled: Arc::new(AtomicBool::new(true)),
-            client_id: Mutex::new(initial_id),
+            config: Mutex::new(DiscordConfig::default()),
             holder: Mutex::new(ClientHolder {
                 client: None,
                 connected: false,
                 connected_id: String::new(),
                 last_attempt: None,
+                nonce_seq: 1,
             }),
-            status: Mutex::new(initial_status),
+            status: Mutex::new(DiscordStatus::new("disconnected", "Waiting for Discord")),
             notify: tokio::sync::Notify::new(),
             app,
         });
@@ -86,39 +123,44 @@ impl DiscordRpc {
         rpc
     }
 
-    pub fn set_enabled(&self, on: bool) {
-        self.enabled.store(on, Ordering::Relaxed);
-        if on {
-            self.holder.lock().unwrap().last_attempt = None;
+    pub fn update_config(&self, next: DiscordConfig) {
+        let prev_id = {
+            let mut cur = self.config.lock().unwrap();
+            let old_id = resolve_client_id(&cur);
+            *cur = next;
+            old_id
+        };
+        let new_id = {
+            let cur = self.config.lock().unwrap();
+            resolve_client_id(&cur)
+        };
+        {
+            let mut h = self.holder.lock().unwrap();
+            if prev_id != new_id {
+                if let Some(mut c) = h.client.take() {
+                    if h.connected {
+                        let _ = c.clear_activity();
+                    }
+                    let _ = c.close();
+                }
+                h.connected = false;
+                h.connected_id.clear();
+            }
+            h.last_attempt = None;
         }
         self.notify.notify_one();
     }
 
+    pub fn set_enabled(&self, on: bool) {
+        let mut cfg = self.config.lock().unwrap().clone();
+        cfg.enabled = on;
+        self.update_config(cfg);
+    }
+
     pub fn set_client_id(&self, id: String) {
-        let trimmed = id.trim();
-        let cleaned = if trimmed.is_empty() {
-            DEFAULT_DISCORD_CLIENT_ID.to_string()
-        } else {
-            trimmed.to_string()
-        };
-        {
-            let mut cur = self.client_id.lock().unwrap();
-            if *cur == cleaned {
-                return;
-            }
-            *cur = cleaned;
-        }
-        // Reset connection so the worker reconnects immediately with the new Application ID.
-        {
-            let mut h = self.holder.lock().unwrap();
-            if let Some(mut c) = h.client.take() {
-                let _ = c.close();
-            }
-            h.connected = false;
-            h.connected_id.clear();
-            h.last_attempt = None;
-        }
-        self.notify.notify_one();
+        let mut cfg = self.config.lock().unwrap().clone();
+        cfg.custom_client_id = id.trim().to_string();
+        self.update_config(cfg);
     }
 
     pub fn status(&self) -> DiscordStatus {
@@ -141,7 +183,19 @@ impl DiscordRpc {
     }
 }
 
-/// Discord rejects strings shorter than 2 bytes or longer than 128 bytes.
+fn resolve_client_id(cfg: &DiscordConfig) -> String {
+    let custom = cfg.custom_client_id.trim();
+    if !custom.is_empty() {
+        return custom.to_string();
+    }
+    std::env::var("FLUX_DISCORD_CLIENT_ID")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_DISCORD_CLIENT_ID.to_string())
+}
+
+/// Discord rejects activity strings shorter than 2 bytes or longer than 128 bytes.
 fn clamp_discord_field(s: &str) -> String {
     let trimmed = s.trim();
     if trimmed.is_empty() {
@@ -162,14 +216,21 @@ fn now_unix_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// Connect and validate the Discord IPC handshake reply (discord-rich-presence 0.2.5's
-/// `connect()` ignores Discord's ERROR/CLOSE handshake frame, so we inspect `recv()` explicitly).
+fn status_display_code(mode: &str) -> u8 {
+    match mode {
+        "name" => 0,
+        "details" => 2,
+        _ => 1, // "state" (Line 2 · Artist) is default
+    }
+}
+
+/// Connect and validate the Discord IPC handshake reply explicitly.
 fn connect_and_handshake(client: &mut DiscordIpcClient, id: &str) -> Result<(), String> {
     client
         .connect_ipc()
         .map_err(|_| "Discord not detected".to_string())?;
     client
-        .send(serde_json::json!({ "v": 1, "client_id": id }), 0)
+        .send(json!({ "v": 1, "client_id": id }), 0)
         .map_err(|e| format!("Handshake send failed: {e}"))?;
     let (opcode, reply) = client
         .recv()
@@ -192,6 +253,122 @@ fn connect_and_handshake(client: &mut DiscordIpcClient, id: &str) -> Result<(), 
         return Err(msg.to_string());
     }
     Ok(())
+}
+
+/// Send raw `SET_ACTIVITY` JSON over Discord IPC so newer Discord fields like
+/// `status_display_type` are transmitted cleanly without waiting for crate updates.
+fn send_activity_json(client: &mut DiscordIpcClient, nonce: u64, activity: Option<Value>) -> Result<(), String> {
+    let payload = json!({
+        "cmd": "SET_ACTIVITY",
+        "args": {
+            "pid": std::process::id(),
+            "activity": activity,
+        },
+        "nonce": format!("flux-{nonce}")
+    });
+    client.send(payload, 1).map_err(|e| format!("Send failed: {e}"))?;
+    match client.recv() {
+        Ok((2, reply)) => {
+            let msg = reply
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("Discord closed IPC");
+            Err(msg.to_string())
+        }
+        Ok((_, reply)) => {
+            if reply.get("evt").and_then(|v| v.as_str()) == Some("ERROR") {
+                let msg = reply
+                    .get("data")
+                    .and_then(|d| d.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Discord rejected activity");
+                Err(msg.to_string())
+            } else {
+                Ok(())
+            }
+        }
+        Err(e) => Err(format!("Read failed: {e}")),
+    }
+}
+
+fn build_activity_json(
+    cfg: &DiscordConfig,
+    t: &Track,
+    paused: bool,
+    position: f64,
+    duration: f64,
+) -> Value {
+    let mut act = Map::new();
+    // ActivityType::Listening = 2 ("Listening to ...")
+    act.insert("type".into(), json!(2));
+
+    if cfg.hide_details {
+        // Private mode: minimal generic activity — no title, artist, album, art, timestamps, or buttons.
+        act.insert("status_display_type".into(), json!(0));
+        act.insert("details".into(), json!("Listening to music"));
+        return Value::Object(act);
+    }
+
+    act.insert("status_display_type".into(), json!(status_display_code(&cfg.status_display)));
+
+    let title = clamp_discord_field(&t.title);
+    let artist_joined = if t.artists.is_empty() {
+        "Unknown artist".to_string()
+    } else {
+        t.artists.join(", ")
+    };
+    let state_text = if paused {
+        clamp_discord_field(&format!("Paused · {artist_joined}"))
+    } else {
+        clamp_discord_field(&artist_joined)
+    };
+
+    act.insert("details".into(), json!(title));
+    act.insert("state".into(), json!(state_text));
+
+    if cfg.show_artwork {
+        let large_text = clamp_discord_field(t.album.as_deref().unwrap_or("Flux"));
+        let image_url = t
+            .cover
+            .as_deref()
+            .or(t.thumb.as_deref())
+            .filter(|u| u.starts_with("https://") && u.len() < 256);
+        let mut assets = Map::new();
+        assets.insert("large_text".into(), json!(large_text));
+        if let Some(url) = image_url {
+            assets.insert("large_image".into(), json!(url));
+        }
+        act.insert("assets".into(), Value::Object(assets));
+    }
+
+    // Timestamps in Unix seconds — strictly omitted when paused or disabled.
+    if !paused && cfg.show_timestamps {
+        let now = now_unix_secs();
+        let start = now - position.max(0.0).floor() as i64;
+        let effective_dur = if duration > 0.0 {
+            duration
+        } else {
+            t.duration.unwrap_or(0) as f64
+        };
+        let mut ts = Map::new();
+        ts.insert("start".into(), json!(start));
+        if effective_dur > 0.0 {
+            ts.insert("end".into(), json!(start + effective_dur.ceil() as i64));
+        }
+        act.insert("timestamps".into(), Value::Object(ts));
+    }
+
+    if cfg.show_button && !t.id.is_empty() {
+        let url = format!("https://music.youtube.com/watch?v={}", t.id);
+        if url.len() < 256 {
+            act.insert(
+                "buttons".into(),
+                json!([{ "label": "Listen on YouTube Music", "url": url }]),
+            );
+        }
+    }
+
+    Value::Object(act)
 }
 
 fn run(engine: Engine, rpc: Arc<DiscordRpc>) {
@@ -217,7 +394,8 @@ fn run(engine: Engine, rpc: Arc<DiscordRpc>) {
             let mut h = rpc.holder.lock().unwrap();
             if let Some(mut c) = h.client.take() {
                 if h.connected {
-                    let _ = c.clear_activity();
+                    h.nonce_seq += 1;
+                    let _ = send_activity_json(&mut c, h.nonce_seq, None);
                 }
                 let _ = c.close();
             }
@@ -230,8 +408,12 @@ fn run(engine: Engine, rpc: Arc<DiscordRpc>) {
             if !h.connected {
                 return;
             }
+            let nonce = {
+                h.nonce_seq += 1;
+                h.nonce_seq
+            };
             if let Some(c) = h.client.as_mut() {
-                if c.clear_activity().is_err() {
+                if send_activity_json(c, nonce, None).is_err() {
                     let _ = c.close();
                     h.connected = false;
                     h.client = None;
@@ -274,7 +456,7 @@ fn run(engine: Engine, rpc: Arc<DiscordRpc>) {
                         h.connected = true;
                         h.connected_id = id.to_string();
                         drop(h);
-                        rpc.set_status(DiscordStatus::new("connected", "Connected to Discord"));
+                        rpc.set_status(DiscordStatus::new("connected", "Connected"));
                         return true;
                     }
                     Err(msg) => {
@@ -295,19 +477,17 @@ fn run(engine: Engine, rpc: Arc<DiscordRpc>) {
                              paused: bool,
                              position: f64,
                              duration: f64| {
-            if !rpc.enabled.load(Ordering::Relaxed) {
+            let cfg = rpc.config.lock().unwrap().clone();
+            if !cfg.enabled {
                 disconnect(rpc);
                 rpc.set_status(DiscordStatus::new("disabled", "Disabled"));
                 return;
             }
 
-            let id = rpc.client_id.lock().unwrap().clone();
+            let id = resolve_client_id(&cfg);
             if id.is_empty() || !id.chars().all(|c| c.is_ascii_digit()) || id.len() < 16 {
                 disconnect(rpc);
-                rpc.set_status(DiscordStatus::new(
-                    "needs_id",
-                    "Client ID required (paste Discord App ID below)",
-                ));
+                rpc.set_status(DiscordStatus::new("error", "Invalid Client ID format"));
                 return;
             }
 
@@ -321,76 +501,53 @@ fn run(engine: Engine, rpc: Arc<DiscordRpc>) {
                 return;
             };
 
-            let title = clamp_discord_field(&t.title);
-            let artist_joined = if t.artists.is_empty() {
-                "Unknown artist".to_string()
-            } else {
-                t.artists.join(", ")
-            };
-            let state_text = if paused {
-                clamp_discord_field(&format!("Paused · {artist_joined}"))
-            } else {
-                clamp_discord_field(&artist_joined)
-            };
-            let large_text = clamp_discord_field(t.album.as_deref().unwrap_or("Flux"));
-
-            // Discord requires external artwork URLs to be valid https:// and under 256 characters.
-            let image_url = t
-                .cover
-                .as_deref()
-                .or(t.thumb.as_deref())
-                .filter(|u| u.starts_with("https://") && u.len() < 256);
-
-            let mut assets = activity::Assets::new().large_text(&large_text);
-            if let Some(url) = image_url {
-                assets = assets.large_image(url);
+            if paused && !cfg.show_when_paused {
+                clear_presence(rpc);
+                rpc.set_status(DiscordStatus::new("connected", "Connected (hidden while paused)"));
+                return;
             }
 
-            let mut act = activity::Activity::new()
-                .activity_type(activity::ActivityType::Listening)
-                .details(&title)
-                .state(&state_text)
-                .assets(assets);
-
-            if !paused {
-                let now = now_unix_secs();
-                let start = now - position.max(0.0).floor() as i64;
-                let effective_dur = if duration > 0.0 {
-                    duration
-                } else {
-                    t.duration.unwrap_or(0) as f64
-                };
-                let mut ts = activity::Timestamps::new().start(start);
-                if effective_dur > 0.0 {
-                    ts = ts.end(start + effective_dur.ceil() as i64);
-                }
-                act = act.timestamps(ts);
-            }
-
+            let act = build_activity_json(&cfg, t, paused, position, duration);
             let mut h = rpc.holder.lock().unwrap();
+            let nonce = {
+                h.nonce_seq += 1;
+                h.nonce_seq
+            };
             if let Some(c) = h.client.as_mut() {
-                match c.set_activity(act) {
+                match send_activity_json(c, nonce, Some(act)) {
                     Ok(()) => {
                         drop(h);
-                        rpc.set_status(DiscordStatus::new(
-                            "connected",
-                            if paused { "Connected (paused)" } else { "Connected" },
-                        ));
+                        let label = if cfg.hide_details {
+                            "Connected (private)"
+                        } else if paused {
+                            "Connected (paused)"
+                        } else {
+                            "Connected"
+                        };
+                        rpc.set_status(DiscordStatus::new("connected", label));
                     }
-                    Err(_) => {
-                        // Discord may have restarted; drop handle so next tick/update reconnects cleanly.
+                    Err(err_msg) => {
                         let _ = c.close();
                         h.connected = false;
                         h.client = None;
                         h.last_attempt = None;
                         drop(h);
-                        rpc.set_status(DiscordStatus::new("disconnected", "Discord disconnected"));
+                        let st = if err_msg.contains("Send failed") || err_msg.contains("Read failed") {
+                            "disconnected"
+                        } else {
+                            "error"
+                        };
+                        let msg = if st == "disconnected" {
+                            "Discord not detected".to_string()
+                        } else {
+                            err_msg
+                        };
+                        rpc.set_status(DiscordStatus::new(st, msg));
                     }
                 }
             }
         };
 
-        // Initial check on startup
         push_presence(&rpc, &track, paused, position, duration);
 
         loop {
@@ -399,10 +556,8 @@ fn run(engine: Engine, rpc: Arc<DiscordRpc>) {
                     push_presence(&rpc, &track, paused, position, duration);
                 }
                 _ = retry_tick.tick() => {
-                    // If enabled with a valid ID and not yet connected (e.g., Discord opened after Flux),
-                    // retry automatically on a gentle 12-second cadence.
-                    let should_retry = rpc.enabled.load(Ordering::Relaxed)
-                        && !rpc.holder.lock().unwrap().connected;
+                    let enabled = rpc.config.lock().unwrap().enabled;
+                    let should_retry = enabled && !rpc.holder.lock().unwrap().connected;
                     if should_retry {
                         push_presence(&rpc, &track, paused, position, duration);
                     }
@@ -428,7 +583,6 @@ fn run(engine: Engine, rpc: Arc<DiscordRpc>) {
                             }
                         }
                         Ok(Update::Position { secs }) => {
-                            // Only push to Discord on real seeks/jumps (> 2.5s).
                             let jumped = (secs - position).abs() > 2.5;
                             position = secs;
                             if jumped && !paused {

@@ -1,13 +1,13 @@
 import { LogicalSize, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { api, onDiscordStatus, onSync, onUpdate, type AlbumPage, type ArtistPage, type DiscordStatus, type HomeShelf, type QuickPicks, type SearchResults, type Palette, type PlaylistSummary, type DownloadStatus, type Quality, type Repeat, type Track } from './api'
+import { api, onDiscordStatus, onSync, onUpdate, type AlbumPage, type ArtistPage, type DiscordConfig, type DiscordStatus, type DiscordStatusDisplay, type HomeShelf, type QuickPicks, type SearchResults, type Palette, type PlaylistSummary, type DownloadStatus, type Quality, type Repeat, type Track } from './api'
 import { buildMpvAudioFilter, EQ_PRESETS, sanitizeAudioFx, type AudioFxConfig, type EqPresetId } from './audioFx'
 import { applyThemeTokens, isThemeId, THEME_MAP, type ThemeId } from './themes'
 
 export type View = 'home' | 'search' | 'library' | 'settings' | 'playlist' | 'artist' | 'album'
 export type ThemePref = 'system' | 'dark' | 'light'
 export type LyricsStyle = 'karaoke' | 'mograph' | 'minimal'
-export type MographPreset = 'kinetic' | 'glitch' | 'cinematic' | 'hyper'
+export type MographPreset = 'kinetic' | 'glitch' | 'cinematic' | 'hyper' | 'editorial'
 export type Timeframe = '7d' | '30d' | 'all'
 
 export interface PlayLogEntry {
@@ -72,7 +72,7 @@ function initialLyricsStyle(): LyricsStyle {
 
 function initialMographPreset(): MographPreset {
   const p = load<unknown>('flux.mographPreset', 'kinetic')
-  return p === 'kinetic' || p === 'glitch' || p === 'cinematic' || p === 'hyper' ? p : 'kinetic'
+  return p === 'kinetic' || p === 'glitch' || p === 'cinematic' || p === 'hyper' || p === 'editorial' ? p : 'kinetic'
 }
 
 function initialTimeframe(): Timeframe {
@@ -127,6 +127,43 @@ class Ui {
   /** Bumped when the account sync changed likes or playlists, so open views reload. */
   synced = $state(0)
 }
+
+export const DEFAULT_DISCORD_CONFIG: DiscordConfig = {
+  enabled: true,
+  showWhenPaused: true,
+  hideDetails: false,
+  statusDisplay: 'state',
+  customClientId: '',
+  customAppName: '',
+  showTimestamps: true,
+  showArtwork: true,
+  showButton: true,
+}
+
+function sanitizeDiscordStatusDisplay(v: unknown): DiscordStatusDisplay {
+  return v === 'name' || v === 'details' || v === 'state' ? v : 'state'
+}
+
+function initialDiscordConfig(): DiscordConfig {
+  const raw = load<Partial<DiscordConfig> | null>('flux.discordConfig', null)
+  if (raw && typeof raw === 'object') {
+    return {
+      enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_DISCORD_CONFIG.enabled,
+      showWhenPaused: typeof raw.showWhenPaused === 'boolean' ? raw.showWhenPaused : DEFAULT_DISCORD_CONFIG.showWhenPaused,
+      hideDetails: typeof raw.hideDetails === 'boolean' ? raw.hideDetails : DEFAULT_DISCORD_CONFIG.hideDetails,
+      statusDisplay: sanitizeDiscordStatusDisplay(raw.statusDisplay),
+      customClientId: typeof raw.customClientId === 'string' ? raw.customClientId : '',
+      customAppName: typeof raw.customAppName === 'string' ? raw.customAppName : '',
+      showTimestamps: typeof raw.showTimestamps === 'boolean' ? raw.showTimestamps : DEFAULT_DISCORD_CONFIG.showTimestamps,
+      showArtwork: typeof raw.showArtwork === 'boolean' ? raw.showArtwork : DEFAULT_DISCORD_CONFIG.showArtwork,
+      showButton: typeof raw.showButton === 'boolean' ? raw.showButton : DEFAULT_DISCORD_CONFIG.showButton,
+    }
+  }
+  const legacyEnabled = load<boolean>('flux.discordRpc', true)
+  return { ...DEFAULT_DISCORD_CONFIG, enabled: legacyEnabled }
+}
+
+export const discordConfig = $state<DiscordConfig>(initialDiscordConfig())
 
 export const player = new Player()
 export const ui = new Ui()
@@ -886,10 +923,22 @@ export function setNormalize(on: boolean) {
   api.setNormalize(on)
 }
 
+export function updateDiscordConfig(patch: Partial<DiscordConfig>) {
+  Object.assign(discordConfig, patch)
+  ui.discordRpc = discordConfig.enabled
+  const snapshot = $state.snapshot(discordConfig)
+  save('flux.discordConfig', snapshot)
+  save('flux.discordRpc', snapshot.enabled)
+  api.updateDiscordPresence(snapshot).catch(() => {})
+}
+
+export function resetDiscordConfig() {
+  updateDiscordConfig({ ...DEFAULT_DISCORD_CONFIG })
+  showToast('Discord Rich Presence reset to defaults')
+}
+
 export function setDiscordRpc(on: boolean) {
-  ui.discordRpc = on
-  save('flux.discordRpc', on)
-  api.setDiscordRpc(on).catch(() => {})
+  updateDiscordConfig({ enabled: on })
 }
 
 export async function playNextTrack(track: Track) {
@@ -1033,7 +1082,7 @@ export async function startListening() {
   refreshDownloads()
   api.setNormalize(ui.normalize)
   api.setAccountRadio(ui.accountRadio)
-  api.setDiscordRpc(ui.discordRpc).catch(() => {})
+  api.updateDiscordPresence($state.snapshot(discordConfig)).catch(() => {})
   api.discordStatus().then((s) => (ui.discordStatus = s)).catch(() => {})
   onDiscordStatus((s) => (ui.discordStatus = s)).catch(() => {})
   applyAudioFx(true)

@@ -92,6 +92,7 @@ export const api = {
   addToQueue: (track: Track) => invoke<void>('add_to_queue', { track }),
   setDiscordRpc: (enabled: boolean) => invoke<void>('set_discord_rpc', { enabled }),
   setDiscordClientId: (clientId: string) => invoke<void>('set_discord_client_id', { clientId }),
+  updateDiscordPresence: (config: DiscordConfig) => invoke<void>('update_discord_presence', { config }),
   discordStatus: () => invoke<DiscordStatus>('discord_status'),
   togglePause: () => invoke<void>('toggle_pause'),
   restoreQueue: (tracks: Track[], index: number, position: number) => invoke<void>('restore_queue', { tracks, index, position }),
@@ -173,6 +174,20 @@ export function onAccount(cb: (p: Profile | null) => void, onError: (msg: string
     listen<Profile | null>('hum://account', (e) => cb(e.payload)),
     listen<string>('hum://account-error', (e) => onError(e.payload)),
   ])
+}
+
+export type DiscordStatusDisplay = 'name' | 'details' | 'state'
+
+export interface DiscordConfig {
+  enabled: boolean
+  showWhenPaused: boolean
+  hideDetails: boolean
+  statusDisplay: DiscordStatusDisplay
+  customClientId: string
+  customAppName: string
+  showTimestamps: boolean
+  showArtwork: boolean
+  showButton: boolean
 }
 
 export interface DiscordStatus {

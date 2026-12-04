@@ -13,7 +13,6 @@
     savedPicks,
     setAccountRadio,
     setAutoplay,
-    setDiscordRpc,
     setLyricsStyle,
     setMeteredDownloads,
     setNormalize,
@@ -25,9 +24,10 @@
     type LyricsStyle,
   } from '../state.svelte'
   import { THEMES } from '../themes'
+  import DiscordCustomizer from '../components/DiscordCustomizer.svelte'
   import Icon from '../components/Icon.svelte'
 
-  type SectionId = 'account' | 'appearance' | 'lyrics' | 'quality' | 'playback' | 'usage' | 'storage'
+  type SectionId = 'account' | 'appearance' | 'lyrics' | 'quality' | 'playback' | 'discord' | 'usage' | 'storage'
 
   const groups: { label: string; items: { id: SectionId; label: string }[] }[] = [
     {
@@ -47,6 +47,10 @@
         { id: 'quality', label: 'Sound Quality' },
         { id: 'playback', label: 'Autoplay & Loudness' },
       ],
+    },
+    {
+      label: 'INTEGRATIONS',
+      items: [{ id: 'discord', label: 'Discord Rich Presence' }],
     },
     {
       label: 'DATA',
@@ -185,7 +189,7 @@
 
   <!-- Right Settings Detail Panel -->
   <div class="panel scroll">
-    <div class="panel-inner">
+    <div class="panel-inner" class:wide={active === 'discord'}>
       {#if active === 'account'}
         <header class="sec-head">
           <h2>YouTube Music Account</h2>
@@ -373,20 +377,18 @@
               <span class="od">Normalizes louder masters so volume stays consistent across tracks.</span>
             </span>
           </label>
-          <div class="discord-card" class:sel={ui.discordRpc}>
-            <label class="discord-head">
-              <span class="discord-copy">
-                <span class="discord-title-row">
-                  <span class="ol">Discord Rich Presence</span>
-                  <span class="rpc-pill state-{ui.discordStatus.state}">
-                    <span class="rpc-dot" aria-hidden="true"></span>
-                    <span>{ui.discordStatus.message}</span>
-                  </span>
+          <div class="card-row">
+            <div class="who">
+              <span class="discord-title-row">
+                <span class="ol">Discord Rich Presence</span>
+                <span class="rpc-pill state-{ui.discordStatus.state}">
+                  <span class="rpc-dot" aria-hidden="true"></span>
+                  <span>{ui.discordStatus.message}</span>
                 </span>
-                <span class="od">Shows "Listening to Flux" with track title, artist, cover art, and live timestamps on Discord.</span>
               </span>
-              <input class="switch" type="checkbox" checked={ui.discordRpc} onchange={(e) => setDiscordRpc(e.currentTarget.checked)} />
-            </label>
+              <span class="od">Customize status text, artwork, progress bar, privacy, and live profile preview.</span>
+            </div>
+            <button class="quiet" onclick={() => (active = 'discord')}>Customize</button>
           </div>
           {#if profile}
             <label class="opt" class:sel={ui.accountRadio}>
@@ -413,6 +415,14 @@
             </div>
           </div>
         {/if}
+
+      {:else if active === 'discord'}
+        <header class="sec-head">
+          <h2>Discord Rich Presence</h2>
+          <p class="sec-desc">Control how your listening activity appears on your Discord profile and member lists.</p>
+        </header>
+
+        <DiscordCustomizer />
 
       {:else if active === 'usage'}
         <header class="sec-head">
@@ -576,6 +586,10 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+
+  .panel-inner.wide {
+    max-width: 1020px;
   }
 
   .sec-head {
@@ -769,35 +783,6 @@
 
   .opt.sel {
     border-color: var(--accent);
-  }
-
-  .discord-card {
-    padding: 13px 16px;
-    border-radius: 10px;
-    background: var(--bg-surface);
-    border: 1px solid var(--border-subtle);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .discord-card.sel {
-    border-color: var(--accent);
-  }
-
-  .discord-head {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    cursor: pointer;
-  }
-
-  .discord-copy {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
   }
 
   .discord-title-row {

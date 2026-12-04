@@ -150,6 +150,18 @@ fn set_discord_client_id(app: State<'_, App>, client_id: String) {
 }
 
 #[tauri::command]
+fn update_discord_presence(app: State<'_, App>, config: serde_json::Value) {
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Ok(parsed) = serde_json::from_value::<discord::DiscordConfig>(config) {
+            app.discord.update_config(parsed);
+        }
+    }
+    #[cfg(target_os = "android")]
+    let _ = (app, config);
+}
+
+#[tauri::command]
 fn discord_status(app: State<'_, App>) -> serde_json::Value {
     #[cfg(not(target_os = "android"))]
     {
@@ -880,6 +892,7 @@ pub fn run() {
             add_to_queue,
             set_discord_rpc,
             set_discord_client_id,
+            update_discord_presence,
             discord_status,
             toggle_pause,
             set_paused,

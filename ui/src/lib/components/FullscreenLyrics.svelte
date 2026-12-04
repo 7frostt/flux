@@ -33,6 +33,7 @@
     { id: 'glitch', label: 'Glitch' },
     { id: 'cinematic', label: 'Cinematic' },
     { id: 'hyper', label: 'Hyper' },
+    { id: 'editorial', label: 'Editorial' },
   ]
 
   const syncOffset = $derived(getLyricOffset(player.current?.id))
